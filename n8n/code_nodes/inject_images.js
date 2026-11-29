@@ -17,12 +17,23 @@
 
 const zlib = require('zlib');
 
-const content = $input.item.json.content || '';
-const title = $input.item.json.title || '';
-const UNSPLASH_KEY = $env.UNSPLASH_ACCESS_KEY;
-const helpers = this.helpers;
-
 const MAX_SECTION_IMAGES = 2;
+
+// kroki 다이어그램 크기 — 실제 SVG를 받아 viewBox로 width/height를 넣는다(#28, CLS 방지)
+const DIAGRAM_MAX_W = 800;
+// 좁은 다이어그램은 글자가 작아 읽기 어려워 비율을 유지한 채 폭 480으로 키운다(사용자 결정 11/30)
+const DIAGRAM_MIN_W = 480;
+// 극단 비율 viewBox 방어 — 높이는 이 범위로 자른다
+const DIAGRAM_MIN_H = 40;
+const DIAGRAM_MAX_H = 4000;
+const KROKI_TIMEOUT_MS = 5000;
+
+// Hero 이미지 변형 — Unsplash(imgix) raw URL에 폭·품질·포맷을 붙여 만든다(#28, 모바일 LCP)
+const HERO_DISPLAY_W = 800;
+// 1080w는 webp q70이 원래 jpg(regular, q80)보다 커지는 사진이 있어(11/30 실측 7건 중 1건) regular를 그대로 쓴다
+const HERO_WEBP_WIDTHS = [400, 600, 800];
+const HERO_QUALITY = 70;
+const HERO_SIZES = '(max-width: 768px) 100vw, 800px';
 
 /**
  * IT 기술 키워드 → Unsplash 검색 친화 키워드 매핑
@@ -61,7 +72,7 @@ const KEYWORD_BROADENING = {
  * @param {Set<string>} usedIds - 같은 글 내 사진 중복 방지용 ID Set
  * @returns {object|null} { id, thumb, url, photographer, photographerUrl }
  */
-async function searchUnsplash(keyword, usedIds) {
+async function searchUnsplash(keyword, usedIds, UNSPLASH_KEY, helpers) {
   if (!UNSPLASH_KEY) return null;
 
   try {
@@ -92,7 +103,8 @@ async function searchUnsplash(keyword, usedIds) {
       id: photo.id,
       thumb: photo.urls.small,        // 400w (thumbnail/OG)
       small: photo.urls.small,         // 400w (섹션 이미지)
-      url: photo.urls.regular,         // 1080w (hero 이미지)
+      url: photo.urls.regular,         // 1080w (raw가 없을 때 hero 이미지)
+      raw: photo.urls.raw || '',       // imgix 원본 — hero 변형(w·q·fm)을 여기서 만든다
       width: origW,
       height: origH,
       photographer: photo.user.name || 'Unknown',
@@ -101,6 +113,17 @@ async function searchUnsplash(keyword, usedIds) {
   } catch (e) {
     return null;
   }
+}
+
+/**
+ * Unsplash raw URL에 폭·품질·webp 파라미터를 붙인 변형 URL
+ * @param {string} raw - photo.urls.raw (이미 ?ixid=... 쿼리가 있음)
+ * @param {number} w - 픽셀 폭
+ * @returns {string}
+ */
+function heroVariantUrl(raw, w) {
+  const sep = raw.includes('?') ? '&' : '?';
+  return `${raw}${sep}w=${w}&q=${HERO_QUALITY}&fm=webp&fit=max`;
 }
 
 /**
@@ -113,15 +136,22 @@ async function searchUnsplash(keyword, usedIds) {
 function unsplashFigureTag(photo, altText, isHero) {
   const safeAlt = altText.replace(/"/g, '&quot;');
   const priority = isHero ? ' fetchpriority="high"' : ' loading="lazy"';
-  // Hero: 1080w (regular), Section: 400w (small) — 모바일 LCP 개선
-  const imgUrl = isHero ? photo.url : photo.small;
   // CLS 방지: 표시 크기 기준 width/height 명시
-  const displayW = isHero ? 800 : 400;
+  const displayW = isHero ? HERO_DISPLAY_W : 400;
   const displayH = Math.round(displayW * (photo.height / photo.width));
-  // Hero 이미지에 srcset 제공 (반응형)
-  const srcset = isHero
-    ? ` srcset="${photo.small} 400w, ${photo.url} 1080w" sizes="(max-width: 768px) 100vw, 800px"`
-    : '';
+  let imgUrl = photo.small; // Section: 400w (small)
+  let srcset = '';
+  if (isHero && photo.raw) {
+    // Hero: webp q70 400·600·800w + regular 1080w — 모바일은 작은 변형을 고르고,
+    // 데스크톱 고해상도 화면은 예전과 같은 regular 1080w를 받는다
+    imgUrl = heroVariantUrl(photo.raw, HERO_DISPLAY_W);
+    const webp = HERO_WEBP_WIDTHS.map((w) => `${heroVariantUrl(photo.raw, w)} ${w}w`);
+    srcset = ` srcset="${[...webp, `${photo.url} 1080w`].join(', ')}" sizes="${HERO_SIZES}"`;
+  } else if (isHero) {
+    // raw가 없으면 예전 방식(small 400w + regular 1080w)
+    imgUrl = photo.url;
+    srcset = ` srcset="${photo.small} 400w, ${photo.url} 1080w" sizes="${HERO_SIZES}"`;
+  }
   return (
     `<figure style="max-width:100%;border-radius:8px;margin:24px 0;">` +
     `<img src="${imgUrl}" alt="${safeAlt}"${priority} decoding="async"` +
@@ -135,7 +165,7 @@ function unsplashFigureTag(photo, altText, isHero) {
 /**
  * 제목에서 Unsplash 검색용 키워드 후보 배열 생성 (hero/thumbnail용)
  */
-function extractThumbnailKeywords() {
+function extractThumbnailKeywords(title) {
   const candidates = [];
 
   const titleEng = title.match(/[A-Za-z0-9][\w./-]*/g) || [];
@@ -173,152 +203,259 @@ function mermaidToKrokiUrl(code) {
 }
 
 /**
+ * SVG 문서의 루트 <svg> 태그에서 크기를 읽는다. viewBox를 먼저, 없으면 숫자 width/height를 쓴다
+ * (mermaid SVG는 width="100%"에 viewBox로 실제 크기를 준다)
+ * @param {string} svg - SVG 문서
+ * @returns {{width:number, height:number}|null}
+ */
+function parseSvgSize(svg) {
+  if (typeof svg !== 'string') return null;
+  const tag = svg.match(/<svg\b[^>]*>/i);
+  if (!tag) return null;
+  const attr = (name) => {
+    const m = tag[0].match(new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, 'i'));
+    return m ? m[1].trim() : null;
+  };
+  const valid = (w, h) => Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0;
+  const vb = attr('viewBox');
+  if (vb) {
+    const parts = vb.split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && valid(parts[2], parts[3])) return { width: parts[2], height: parts[3] };
+  }
+  const px = (v) => (v && /^\d+(\.\d+)?(px)?$/i.test(v) ? parseFloat(v) : NaN);
+  const w = px(attr('width'));
+  const h = px(attr('height'));
+  return valid(w, h) ? { width: w, height: h } : null;
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * 실제 크기를 표시 크기로 바꾼다: 폭은 480~800, 높이는 비율대로 하되 40~4000으로 자른다
+ * @param {{width:number, height:number}} size
+ * @returns {{width:number, height:number}}
+ */
+function diagramDisplaySize(size) {
+  const width = Math.round(clamp(size.width, DIAGRAM_MIN_W, DIAGRAM_MAX_W));
+  const height = Math.round(clamp(width * (size.height / size.width), DIAGRAM_MIN_H, DIAGRAM_MAX_H));
+  return { width, height };
+}
+
+/**
+ * 다이어그램 줄 수로 높이를 짐작한다 — kroki 응답을 못 받았을 때의 폴백
+ * @param {string} code
+ * @returns {{width:number, height:number}}
+ */
+function estimateDiagramSize(code) {
+  const lines = code.split('\n').length;
+  return { width: DIAGRAM_MAX_W, height: Math.max(300, Math.min(lines * 40, 600)) };
+}
+
+/**
+ * kroki SVG를 GET해 실제 크기를 얻는다. 실패·시간 초과·해석 불가면 null (발행 흐름을 막지 않는다)
+ * @param {string} url - kroki.io SVG URL (이 노드가 만든 주소)
+ * @param {(opts:object)=>Promise<any>} request - helpers.httpRequest
+ * @param {number} [guardMs] - request의 timeout과 별개인 자체 시간 제한(응답이 끝내 안 와도 폴백)
+ * @returns {Promise<{width:number, height:number}|null>}
+ */
+async function fetchSvgSize(url, request, guardMs = KROKI_TIMEOUT_MS) {
+  let timer;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('kroki 응답 시간 초과')), guardMs);
+  });
+  try {
+    const body = await Promise.race([
+      request({ method: 'GET', url, timeout: KROKI_TIMEOUT_MS, json: false }),
+      guard,
+    ]);
+    const text = typeof body === 'string' ? body
+      : Buffer.isBuffer(body) ? body.toString('utf-8')
+        : body instanceof ArrayBuffer ? Buffer.from(body).toString('utf-8') : '';
+    return parseSvgSize(text);
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Mermaid 코드를 <img> 태그로 변환 (kroki.io GET URL 참조)
  * @param {string} code - Mermaid 코드
  * @param {string} altText - alt 속성 텍스트
- * @returns {string|null} <img> 태그 또는 null
+ * @param {(opts:object)=>Promise<any>} [request] - 없으면 SVG를 받지 않고 추정 크기를 쓴다
+ * @returns {Promise<{tag:string, sized:boolean}|null>} sized: 실제 SVG 크기를 썼는지
  */
-function mermaidToImgTag(code, altText) {
+async function mermaidToImgTag(code, altText, request) {
   const url = mermaidToKrokiUrl(code);
   if (!url) return null;
   const safeAlt = altText.replace(/"/g, '&quot;');
-  // CLS 방지: 다이어그램 종류별 예상 높이 설정 (aspect-ratio로 보완)
-  const lines = code.split('\n').length;
-  const estimatedH = Math.max(300, Math.min(lines * 40, 600));
-  return `<img src="${url}" alt="${safeAlt}" width="800" height="${estimatedH}" loading="lazy" decoding="async" style="max-width:100%;height:auto;margin:16px 0;" />`;
+  // CLS 방지: 실제 SVG 비율로 width/height를 넣고, 못 받으면 줄 수로 추정한다
+  const real = request ? await fetchSvgSize(url, request) : null;
+  const { width, height } = real ? diagramDisplaySize(real) : estimateDiagramSize(code);
+  const tag = `<img src="${url}" alt="${safeAlt}" width="${width}" height="${height}" loading="lazy" decoding="async" style="max-width:100%;height:auto;margin:16px 0;" />`;
+  return { tag, sized: !!real };
 }
 
-// 글 내 Unsplash 이미지 중복 방지용 Set
-const usedPhotoIds = new Set();
-let unsplashApiCalls = 0;
-
-// === Step 1: [MERMAID]...[/MERMAID] 마커 추출 ===
-// LLM이 JSON 안에서 ```mermaid 대신 [MERMAID]...[/MERMAID] 마커를 사용하도록 지시됨
-// (JSON fence 충돌 및 Gemini 응답 truncation 방지)
-const mermaidRegex = /\[MERMAID\]([\s\S]*?)\[\/MERMAID\]/g;
-const blocks = [];
-let match;
-
-while ((match = mermaidRegex.exec(content)) !== null) {
-  blocks.push({
-    full: match[0],
-    code: match[1].trim(),
-    index: match.index,
-  });
+if (typeof $input === 'undefined') {
+  module.exports = {
+    heroVariantUrl, unsplashFigureTag, mermaidToKrokiUrl, parseSvgSize, diagramDisplaySize,
+    estimateDiagramSize, fetchSvgSize, mermaidToImgTag, injectImages,
+  };
+  return;
 }
 
-let updatedContent = content;
-let renderedCount = 0;
-let failedCount = 0;
+/**
+ * 노드 본문 — Mermaid → kroki <img>, IMAGE 마커 → Unsplash, Hero + 썸네일
+ * @param {object} item - 입력 item.json
+ * @param {{UNSPLASH_KEY:string|undefined, helpers:object, request:Function}} deps
+ */
+async function injectImages(item, { UNSPLASH_KEY, helpers, request }) {
+  const content = item.content || '';
+  const title = item.title || '';
 
-// === Step 2: 각 [MERMAID] 블록 → kroki.io URL <img> 태그 (역순 치환) ===
-for (let i = blocks.length - 1; i >= 0; i--) {
-  const block = blocks[i];
-  const firstLine = block.code.split('\n')[0].trim();
-  const altText = `Mermaid diagram: ${firstLine}`;
-  const imgTag = mermaidToImgTag(block.code, altText);
+  // 글 내 Unsplash 이미지 중복 방지용 Set
+  const usedPhotoIds = new Set();
+  let unsplashApiCalls = 0;
 
-  if (imgTag) {
-    updatedContent =
-      updatedContent.substring(0, block.index) +
-      '\n' + imgTag + '\n' +
-      updatedContent.substring(block.index + block.full.length);
-    renderedCount++;
-  } else {
-    // URL 생성 실패 시 원본 코드블록 유지 (graceful degradation)
-    failedCount++;
-  }
-}
+  // === Step 1: [MERMAID]...[/MERMAID] 마커 추출 ===
+  // LLM이 JSON 안에서 ```mermaid 대신 [MERMAID]...[/MERMAID] 마커를 사용하도록 지시됨
+  // (JSON fence 충돌 및 Gemini 응답 truncation 방지)
+  const mermaidRegex = /\[MERMAID\]([\s\S]*?)\[\/MERMAID\]/g;
+  const blocks = [];
+  let match;
 
-// === Step 3: <!-- IMAGE: keyword --> 마커 → Unsplash <figure> (역순 치환) ===
-const imageMarkerRegex = /<!-- IMAGE:\s*(.+?)\s*-->/g;
-const imageMarkers = [];
-
-while ((match = imageMarkerRegex.exec(updatedContent)) !== null) {
-  imageMarkers.push({
-    full: match[0],
-    keyword: match[1].trim(),
-    index: match.index,
-  });
-}
-
-let sectionImagesInjected = 0;
-
-for (let i = imageMarkers.length - 1; i >= 0; i--) {
-  const marker = imageMarkers[i];
-
-  if (sectionImagesInjected >= MAX_SECTION_IMAGES) {
-    // 초과분은 마커만 제거
-    updatedContent =
-      updatedContent.substring(0, marker.index) +
-      updatedContent.substring(marker.index + marker.full.length);
-    continue;
+  while ((match = mermaidRegex.exec(content)) !== null) {
+    blocks.push({
+      full: match[0],
+      code: match[1].trim(),
+      index: match.index,
+    });
   }
 
-  unsplashApiCalls++;
-  const photo = await searchUnsplash(marker.keyword, usedPhotoIds);
+  let updatedContent = content;
+  let renderedCount = 0;
+  let failedCount = 0;
+  let sizedCount = 0;
 
-  if (photo) {
-    usedPhotoIds.add(photo.id);
-    const figureTag = unsplashFigureTag(photo, marker.keyword, false);
-    updatedContent =
-      updatedContent.substring(0, marker.index) +
-      '\n' + figureTag + '\n' +
-      updatedContent.substring(marker.index + marker.full.length);
-    sectionImagesInjected++;
-  } else {
-    // 실패 시 마커 제거 (graceful degradation)
-    updatedContent =
-      updatedContent.substring(0, marker.index) +
-      updatedContent.substring(marker.index + marker.full.length);
-  }
-}
+  // === Step 2: 각 [MERMAID] 블록 → kroki.io URL <img> 태그 (역순 치환) ===
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    const firstLine = block.code.split('\n')[0].trim();
+    const altText = `Mermaid diagram: ${firstLine}`;
+    const img = await mermaidToImgTag(block.code, altText, request);
 
-// === Step 4: Hero 이미지 + thumbnail_url — Unsplash 검색 ===
-let thumbnailUrl = '';
-let hasHeroImage = false;
-
-if (UNSPLASH_KEY) {
-  const keywords = extractThumbnailKeywords();
-  for (const kw of keywords) {
-    unsplashApiCalls++;
-    const result = await searchUnsplash(kw, usedPhotoIds);
-    if (result) {
-      usedPhotoIds.add(result.id);
-
-      // Hero: 첫 H2 앞에 <figure> 삽입
-      const firstH2 = updatedContent.match(/^## /m);
-      if (firstH2) {
-        const h2Index = updatedContent.indexOf(firstH2[0]);
-        const heroFigure = unsplashFigureTag(result, title, true);
-        updatedContent =
-          updatedContent.substring(0, h2Index) +
-          heroFigure + '\n\n' +
-          updatedContent.substring(h2Index);
-        hasHeroImage = true;
-      }
-
-      // Thumbnail: small URL (OG 이미지)
-      thumbnailUrl = result.thumb;
-      break;
+    if (img) {
+      updatedContent =
+        updatedContent.substring(0, block.index) +
+        '\n' + img.tag + '\n' +
+        updatedContent.substring(block.index + block.full.length);
+      renderedCount++;
+      if (img.sized) sizedCount++;
+    } else {
+      // URL 생성 실패 시 원본 코드블록 유지 (graceful degradation)
+      failedCount++;
     }
   }
+
+  // === Step 3: <!-- IMAGE: keyword --> 마커 → Unsplash <figure> (역순 치환) ===
+  const imageMarkerRegex = /<!-- IMAGE:\s*(.+?)\s*-->/g;
+  const imageMarkers = [];
+
+  while ((match = imageMarkerRegex.exec(updatedContent)) !== null) {
+    imageMarkers.push({
+      full: match[0],
+      keyword: match[1].trim(),
+      index: match.index,
+    });
+  }
+
+  let sectionImagesInjected = 0;
+
+  for (let i = imageMarkers.length - 1; i >= 0; i--) {
+    const marker = imageMarkers[i];
+
+    if (sectionImagesInjected >= MAX_SECTION_IMAGES) {
+      // 초과분은 마커만 제거
+      updatedContent =
+        updatedContent.substring(0, marker.index) +
+        updatedContent.substring(marker.index + marker.full.length);
+      continue;
+    }
+
+    unsplashApiCalls++;
+    const photo = await searchUnsplash(marker.keyword, usedPhotoIds, UNSPLASH_KEY, helpers);
+
+    if (photo) {
+      usedPhotoIds.add(photo.id);
+      const figureTag = unsplashFigureTag(photo, marker.keyword, false);
+      updatedContent =
+        updatedContent.substring(0, marker.index) +
+        '\n' + figureTag + '\n' +
+        updatedContent.substring(marker.index + marker.full.length);
+      sectionImagesInjected++;
+    } else {
+      // 실패 시 마커 제거 (graceful degradation)
+      updatedContent =
+        updatedContent.substring(0, marker.index) +
+        updatedContent.substring(marker.index + marker.full.length);
+    }
+  }
+
+  // === Step 4: Hero 이미지 + thumbnail_url — Unsplash 검색 ===
+  let thumbnailUrl = '';
+  let hasHeroImage = false;
+
+  if (UNSPLASH_KEY) {
+    const keywords = extractThumbnailKeywords(title);
+    for (const kw of keywords) {
+      unsplashApiCalls++;
+      const result = await searchUnsplash(kw, usedPhotoIds, UNSPLASH_KEY, helpers);
+      if (result) {
+        usedPhotoIds.add(result.id);
+
+        // Hero: 첫 H2 앞에 <figure> 삽입
+        const firstH2 = updatedContent.match(/^## /m);
+        if (firstH2) {
+          const h2Index = updatedContent.indexOf(firstH2[0]);
+          const heroFigure = unsplashFigureTag(result, title, true);
+          updatedContent =
+            updatedContent.substring(0, h2Index) +
+            heroFigure + '\n\n' +
+            updatedContent.substring(h2Index);
+          hasHeroImage = true;
+        }
+
+        // Thumbnail: small URL (OG 이미지)
+        thumbnailUrl = result.thumb;
+        break;
+      }
+    }
+  }
+
+  return {
+    json: {
+      ...item,
+      content: updatedContent,
+      thumbnail_url: thumbnailUrl,
+      image_injection: {
+        method: 'hybrid_mermaid_unsplash',
+        mermaid_found: blocks.length,
+        mermaid_rendered: renderedCount,
+        mermaid_failed: failedCount,
+        mermaid_sized: sizedCount,
+        section_images_injected: sectionImagesInjected,
+        has_hero_image: hasHeroImage,
+        unsplash_api_calls: unsplashApiCalls,
+        has_unsplash_key: !!UNSPLASH_KEY,
+      },
+    },
+  };
 }
 
-return {
-  json: {
-    ...$input.item.json,
-    content: updatedContent,
-    thumbnail_url: thumbnailUrl,
-    image_injection: {
-      method: 'hybrid_mermaid_unsplash',
-      mermaid_found: blocks.length,
-      mermaid_rendered: renderedCount,
-      mermaid_failed: failedCount,
-      section_images_injected: sectionImagesInjected,
-      has_hero_image: hasHeroImage,
-      unsplash_api_calls: unsplashApiCalls,
-      has_unsplash_key: !!UNSPLASH_KEY,
-    },
-  },
-};
+const helpers = this.helpers;
+return injectImages($input.item.json, {
+  UNSPLASH_KEY: $env.UNSPLASH_ACCESS_KEY,
+  helpers,
+  request: (opts) => helpers.httpRequest(opts),
+});

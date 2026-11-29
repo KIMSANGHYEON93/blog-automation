@@ -7,6 +7,11 @@
      제거: launchctl unload 후 plist 삭제. 백업 파일(backups/)은 그대로 남는다. -->
 <plist version="1.0">
 <dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>Label</key>
 	<string>com.blog-automation.backup</string>
 	<key>ProgramArguments</key>

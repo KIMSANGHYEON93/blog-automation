@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -58,6 +59,15 @@ WAKE_LEAD_MINUTES = 90  # 실행 앞 이 시간 안에 깨우기 예약이 있�
 BACKUP_DIR = Path(os.getenv("BLOG_BACKUP_DIR") or PROJECT_DIR / "backups")  # backup.py 와 같은 규약
 BACKUP_MAX_AGE_HOURS = 26  # 03:30 일일 백업 + 여유 2시간 30분
 PMSET = "/usr/bin/pmset"
+# launchd 기본 PATH(/usr/bin:/bin:/usr/sbin:/sbin)에는 docker 가 없어 후보 경로를 직접 본다
+DOCKER_CANDIDATES = (
+    "/usr/local/bin/docker",
+    "/opt/homebrew/bin/docker",
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+)
+DOCKER_NOT_FOUND_DETAIL = (
+    "docker 실행 파일을 찾을 수 없음(PATH) — launchd plist 의 EnvironmentVariables PATH 확인"
+)
 LOCK_STALE_MINUTES = 120  # 정상 실행은 15분 안팎 — 2시간이 넘으면 정체
 LOG_STALE_HOURS = 36
 SUBPROCESS_TIMEOUT = 120  # 메모리 스래싱 중 docker/launchctl 응답이 30초를 넘긴 사례(2026-11-26)
@@ -266,8 +276,12 @@ def _latest_stamp(paths: list, pattern: str) -> datetime | None:
     stamps = []
     for path in paths:
         m = re.fullmatch(pattern, path.name)
-        if m:
+        if not m:
+            continue
+        try:
             stamps.append(datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=KST))
+        except ValueError:
+            continue  # 형식은 맞지만 날짜가 아닌 이름(예: 99999999_999999)은 무시한다
     return max(stamps, default=None)
 
 
@@ -321,13 +335,39 @@ def render_summary(findings: list, now: datetime) -> str:
 
 # --- 외부 조회 (읽기 전용) --------------------------------------------------------------------
 
+class DockerNotFoundError(RuntimeError):
+    """docker 실행 파일을 찾지 못함 — 재시도해도 소용없고 컨테이너 문제도 아니다."""
+
+
+def _is_executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def find_docker() -> str | None:
+    """PATH → 고정 후보 순으로 docker 를 찾는다. launchd 의 기본 PATH 에는 docker 가 없다."""
+    found = shutil.which("docker")
+    if found:
+        return found
+    return next((c for c in DOCKER_CANDIDATES if _is_executable(c)), None)
+
+
 def _run(cmd: list) -> str:
     """읽기 전용 조회. 일시적 실패(시간 초과·비정상 종료)는 한 번 더 시도한다."""
+    is_docker = bool(cmd) and cmd[0] == "docker"
+    if is_docker:
+        docker = find_docker()
+        if docker is None:
+            raise DockerNotFoundError(DOCKER_NOT_FOUND_DETAIL)
+        cmd = [docker, *cmd[1:]]
     for attempt in (1, 2):
         try:
             return subprocess.run(
                 cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT, check=True
             ).stdout
+        except FileNotFoundError as e:
+            if is_docker:
+                raise DockerNotFoundError(DOCKER_NOT_FOUND_DETAIL) from e
+            raise
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
             if attempt == 2:
                 raise
@@ -365,6 +405,8 @@ _N8N_QUERY = (
 def collect_n8n(now: datetime) -> list:
     try:
         state = _run(["docker", "inspect", "-f", "{{.State.Status}}", N8N_CONTAINER]).strip()
+    except DockerNotFoundError:
+        return [Finding(ERROR, "n8n", DOCKER_NOT_FOUND_DETAIL)]
     except (OSError, subprocess.SubprocessError):
         return [Finding(ERROR, "n8n", "Docker에 접근할 수 없거나 n8n 컨테이너가 없음")]
     if state != "running":
@@ -376,6 +418,8 @@ def collect_n8n(now: datetime) -> list:
         ])
         rows = json.loads(out)
         executions = [(datetime.strptime(r["t"][:19], "%Y-%m-%d %H:%M:%S"), r["s"]) for r in rows]
+    except DockerNotFoundError:
+        return [Finding(ERROR, "n8n", DOCKER_NOT_FOUND_DETAIL)]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return [Finding(WARN, "n8n", "실행 이력 조회 실패 (컨테이너는 실행 중)")]
     return check_n8n_cron(executions, now)

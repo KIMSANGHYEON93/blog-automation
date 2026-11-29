@@ -6,6 +6,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "health_check.py"
 _spec = importlib.util.spec_from_file_location("health_check", _SCRIPT)
 hc = importlib.util.module_from_spec(_spec)
@@ -542,3 +544,95 @@ def test_run_checks가_새_점검_셋을_모두_호출한다(monkeypatch):
     monkeypatch.setattr(hc, "check_backup", lambda d, now: called.append("backup") or [])
     hc.run_checks(_NOW)
     assert {"power", "wake", "backup"} <= set(called)
+
+
+# --- launchd 기본 PATH 에는 docker 가 없다 / 비정상 백업 파일명 ----------------------------
+
+def _hc_no_exec(monkeypatch, existing=()):
+    monkeypatch.setattr(hc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(hc, "_is_executable", lambda p: p in existing)
+
+
+def test_헬스_체크도_같은_docker_후보_경로를_쓴다(monkeypatch):
+    assert hc.DOCKER_CANDIDATES == (
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+        "/Applications/Docker.app/Contents/Resources/bin/docker",
+    )
+    monkeypatch.setattr(hc.shutil, "which", lambda name: "/p/docker")
+    assert hc.find_docker() == "/p/docker"
+    _hc_no_exec(monkeypatch, existing=("/opt/homebrew/bin/docker",))
+    assert hc.find_docker() == "/opt/homebrew/bin/docker"
+    _hc_no_exec(monkeypatch)
+    assert hc.find_docker() is None
+
+
+def test_조회는_docker를_찾은_절대경로로_실행한다(monkeypatch):
+    monkeypatch.setattr(hc, "find_docker", lambda: "/usr/local/bin/docker")
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return type("R", (), {"stdout": "ok"})()
+
+    monkeypatch.setattr(hc.subprocess, "run", fake_run)
+    assert hc._run(["docker", "inspect", "x"]) == "ok"
+    assert seen == [["/usr/local/bin/docker", "inspect", "x"]]
+    assert hc._run(["/usr/bin/pmset", "-g", "batt"]) == "ok"
+    assert seen[-1] == ["/usr/bin/pmset", "-g", "batt"]  # docker 가 아니면 그대로
+
+
+def test_docker가_없으면_재시도_없이_구분된_예외다(monkeypatch):
+    monkeypatch.setattr(hc, "find_docker", lambda: None)
+    slept = []
+    monkeypatch.setattr(hc.time, "sleep", lambda s: slept.append(s))
+    with pytest.raises(hc.DockerNotFoundError):
+        hc._run(["docker", "ps"])
+    assert slept == []
+
+
+def test_n8n_점검은_docker_실행_파일이_없으면_컨테이너_문제와_다르게_알린다(monkeypatch):
+    monkeypatch.setattr(hc, "find_docker", lambda: None)
+    found = hc.collect_n8n(NOW)
+    assert [f.level for f in found] == [hc.ERROR]
+    assert "docker 실행 파일을 찾을 수 없음(PATH)" in found[0].detail
+    assert "컨테이너가 없음" not in found[0].detail
+
+
+def test_n8n_점검에서_이력_조회_중_docker가_사라져도_같은_메시지다(monkeypatch):
+    state = iter(["running\n"])
+
+    def fake_run(cmd):
+        try:
+            return next(state)
+        except StopIteration:
+            raise hc.DockerNotFoundError("x") from None
+
+    monkeypatch.setattr(hc, "_run", fake_run)
+    found = hc.collect_n8n(NOW)
+    assert "docker 실행 파일을 찾을 수 없음(PATH)" in found[0].detail
+
+
+def test_이름의_숫자가_잘못된_백업_파일은_무시한다(tmp_path):
+    root = tmp_path / "b"
+    (root / "n8n").mkdir(parents=True)
+    (root / "sheets").mkdir()
+    (root / "n8n" / "n8n_99999999_999999.tar.gz").write_bytes(b"x")  # 형식은 맞지만 날짜가 아님
+    (root / "n8n" / "n8n_20261127_033000.tar.gz").write_bytes(b"x")
+    bad = root / "sheets" / "20261399_256199"
+    bad.mkdir()
+    (bad / "manifest.json").write_text("{}")
+    good = root / "sheets" / "20261127_033000"
+    good.mkdir()
+    (good / "manifest.json").write_text("{}")
+    found = hc.check_backup(root, datetime(2026, 11, 27, 9, 30, tzinfo=hc.KST))
+    assert [f.level for f in found] == [hc.OK]
+
+
+def test_백업_이름이_전부_잘못되면_없음으로_본다(tmp_path):
+    root = tmp_path / "b"
+    (root / "n8n").mkdir(parents=True)
+    (root / "sheets").mkdir()
+    (root / "n8n" / "n8n_99999999_999999.tar.gz").write_bytes(b"x")
+    found = hc.check_backup(root, datetime(2026, 11, 27, 9, 30, tzinfo=hc.KST))
+    assert any("n8n 백업 없음" in f.detail for f in found)

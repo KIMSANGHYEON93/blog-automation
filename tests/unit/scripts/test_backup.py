@@ -110,3 +110,105 @@ def test_컨테이너가_멈춰_있으면_재시도하지_않고_거짓이다(mo
     calls = _docker_inspect(monkeypatch, ["exited\n"])
     assert bk.container_running() is False
     assert len(calls) == 1
+
+
+# --- launchd 기본 PATH 에는 docker 가 없다(2026-11-26~29 4일 연속 실패) ---------------------
+
+def _no_exec(monkeypatch, existing=()):
+    """shutil.which 는 못 찾고, existing 에 든 후보 경로만 실행 가능한 것으로 본다."""
+    monkeypatch.setattr(bk.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bk, "_is_executable", lambda p: p in existing)
+
+
+def test_docker_후보_경로_순서는_which_이후_고정_후보다():
+    assert bk.DOCKER_CANDIDATES == (
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+        "/Applications/Docker.app/Contents/Resources/bin/docker",
+    )
+
+
+def test_PATH에서_찾으면_그것을_쓴다(monkeypatch):
+    monkeypatch.setattr(bk.shutil, "which", lambda name: "/somewhere/docker")
+    assert bk.find_docker() == "/somewhere/docker"
+
+
+def test_PATH에_없으면_후보를_순서대로_본다(monkeypatch):
+    _no_exec(monkeypatch, existing=("/opt/homebrew/bin/docker", bk.DOCKER_CANDIDATES[2]))
+    assert bk.find_docker() == "/opt/homebrew/bin/docker"
+    _no_exec(monkeypatch, existing=(bk.DOCKER_CANDIDATES[2],))
+    assert bk.find_docker() == bk.DOCKER_CANDIDATES[2]
+
+
+def test_어디에도_없으면_None이다(monkeypatch):
+    _no_exec(monkeypatch)
+    assert bk.find_docker() is None
+
+
+def test_docker_호출은_찾은_절대경로로_실행한다(monkeypatch):
+    monkeypatch.setattr(bk, "find_docker", lambda: "/usr/local/bin/docker")
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return type("R", (), {"stdout": "running\n"})()
+
+    monkeypatch.setattr(bk.subprocess, "run", fake_run)
+    assert bk._run(["docker", "inspect", "x"]) == "running\n"
+    assert seen == [["/usr/local/bin/docker", "inspect", "x"]]
+
+
+def test_docker가_없으면_실행하지_않고_구분된_예외를_던진다(monkeypatch):
+    monkeypatch.setattr(bk, "find_docker", lambda: None)
+    called = []
+    monkeypatch.setattr(bk.subprocess, "run", lambda *a, **k: called.append(a))
+    with pytest.raises(bk.DockerNotFoundError) as err:
+        bk._run(["docker", "ps"])
+    assert not called
+    assert "docker 실행 파일을 찾을 수 없음(PATH)" in str(err.value)
+    assert "실행 중이 아님" not in str(err.value)
+
+
+def test_찾은_뒤에_사라진_경우에도_구분된_예외다(monkeypatch):
+    monkeypatch.setattr(bk, "find_docker", lambda: "/usr/local/bin/docker")
+
+    def gone(*a, **k):
+        raise FileNotFoundError(2, "No such file")
+
+    monkeypatch.setattr(bk.subprocess, "run", gone)
+    with pytest.raises(bk.DockerNotFoundError):
+        bk._run(["docker", "ps"])
+
+
+def test_컨테이너_확인은_docker가_없으면_재시도_없이_바로_실패한다(monkeypatch):
+    monkeypatch.setattr(bk, "find_docker", lambda: None)
+    slept = []
+    monkeypatch.setattr(bk.time, "sleep", lambda s: slept.append(s))
+    with pytest.raises(bk.DockerNotFoundError):
+        bk.container_running()
+    assert slept == []
+
+
+def test_백업은_docker가_없으면_컨테이너_미실행과_다른_메시지로_실패한다(monkeypatch, tmp_path):
+    monkeypatch.setattr(bk, "find_docker", lambda: None)
+    monkeypatch.setattr(bk, "BACKUP_DIR", tmp_path)
+    with pytest.raises(RuntimeError) as err:
+        bk.backup_n8n("20261129_030000", 7, dry_run=False)
+    assert "docker 실행 파일을 찾을 수 없음(PATH)" in str(err.value)
+    assert "실행 중이 아님" not in str(err.value)
+
+
+def test_정리_단계도_찾은_절대경로를_쓴다(monkeypatch, tmp_path):
+    monkeypatch.setattr(bk, "find_docker", lambda: "/usr/local/bin/docker")
+    monkeypatch.setattr(bk, "container_running", lambda: True)
+    monkeypatch.setattr(bk, "BACKUP_DIR", tmp_path)
+
+    def exec_fails(cmd):
+        raise RuntimeError("내보내기 실패")
+
+    monkeypatch.setattr(bk, "_run", exec_fails)
+    cleanup = []
+    monkeypatch.setattr(bk.subprocess, "run", lambda cmd, **k: cleanup.append(cmd))
+    with pytest.raises(RuntimeError, match="내보내기 실패"):
+        bk.backup_n8n("20261129_030000", 7, dry_run=False)
+    assert cleanup and cleanup[0][0] == "/usr/local/bin/docker"

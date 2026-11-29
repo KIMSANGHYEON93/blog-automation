@@ -161,3 +161,70 @@ for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
     }
   });
 }
+
+// --- 검색 0회 표시 (#21): 시트 비고(Y열)에 플래그 ---
+// 비고는 대시보드 '생성요청' 표시나 운영자 메모에도 쓰이므로 기존 값을 지우지 않는다.
+
+test('검색 0회 플래그 문구는 짧고 고정이다', () => {
+  assert.equal(apply.GROUNDING_FLAG, '[Grounding 미실행]');
+});
+
+test('재시도까지 0회면 비고에 플래그를 남긴다 (비고가 비어 있으면 플래그만)', () => {
+  const out = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29', note: '' });
+  assert.equal(out.research_note, '[Grounding 미실행]');
+});
+
+test('0회일 때 기존 비고는 지우지 않고 뒤에 플래그를 붙인다', () => {
+  const out = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29', note: '생성요청' });
+  assert.equal(out.research_note, '생성요청 [Grounding 미실행]');
+});
+
+test('Research가 HTTP 오류로 실패해도 검색이 없었으므로 플래그를 남긴다', () => {
+  const out = apply.applyResearch(BASE, { first: { error: { message: '503' } }, retried: true, retry: { error: { message: '503' } }, today: '2026-11-29', note: '' });
+  assert.equal(out.research_note, '[Grounding 미실행]');
+});
+
+test('검색이 성공한 글은 비고를 그대로 둔다 (표시 없음)', () => {
+  const first = apply.applyResearch(BASE, { first: grounded('- a', ['q']), retried: false, retry: null, today: '2026-11-29', note: '' });
+  assert.equal(first.research_note, '');
+  const retried = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: grounded('- a', ['q']), today: '2026-11-29', note: '운영자 메모' });
+  assert.equal(retried.research_note, '운영자 메모');
+});
+
+test('다시 생성해 검색이 성공하면 예전 플래그를 지운다', () => {
+  const out = apply.applyResearch(BASE, { first: grounded('- a', ['q']), retried: false, retry: null, today: '2026-11-29', note: '운영자 메모 [Grounding 미실행]' });
+  assert.equal(out.research_note, '운영자 메모');
+});
+
+test('다시 생성해도 0회면 플래그를 한 번만 남긴다', () => {
+  const out = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29', note: '[Grounding 미실행]' });
+  assert.equal(out.research_note, '[Grounding 미실행]');
+});
+
+test('운영자 비고의 개행·연속 공백은 그대로 두고 플래그만 붙이거나 뗀다', () => {
+  const note = '1줄\n2줄   끝';
+  const flagged = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29', note });
+  assert.equal(flagged.research_note, '1줄\n2줄   끝 [Grounding 미실행]');
+  const cleared = apply.applyResearch(BASE, { first: grounded('- a', ['q']), retried: false, retry: null, today: '2026-11-29', note: flagged.research_note });
+  assert.equal(cleared.research_note, note);
+  const again = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29', note: flagged.research_note });
+  assert.equal(again.research_note, flagged.research_note);
+});
+
+test('기존 비고를 읽지 못하면(note 없음) research_note를 만들지 않는다 — 시트 노드가 원래 값을 쓴다', () => {
+  const out = apply.applyResearch(BASE, { first: UNGROUNDED, retried: true, retry: UNGROUNDED, today: '2026-11-29' });
+  assert.equal('research_note' in out, false);
+});
+
+for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
+  test(`${file}: 생성 결과를 쓰는 시트 노드는 비고에 research_note를, 없으면 원래 비고를 쓴다`, () => {
+    const wf = JSON.parse(fs.readFileSync(path.join(N8N, file), 'utf8'));
+    for (const name of ['Sheets Update (발행대기)', 'Sheets Update (검수필요)']) {
+      const node = wf.nodes.find((n) => n.name === name);
+      const expr = node.parameters.columns.value['비고'];
+      assert.ok(expr, `${name}: 비고 매핑 없음`);
+      assert.match(expr, /\$\('Apply Research'\)\.item\.json\.research_note/);
+      assert.match(expr, /\$\('Sheets Read \(Status=대기\)'\)\.item\.json\['비고'\]/);
+    }
+  });
+}

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from src.application.use_cases.list_posts import ListPostsUseCase, PostQuery
 from src.domain.entities.post import Post
 from src.domain.value_objects.post_content import PostContent
@@ -31,7 +33,7 @@ def _repo():
 class TestListPosts:
     def test_전체_목록과_상태별_개수(self):
         page = ListPostsUseCase(_repo()).execute(PostQuery())
-        assert [s.row_index for s in page.items] == [2, 3, 4, 5]
+        assert [s.row_index for s in page.items] == [5, 4, 3, 2]  # 최신순(아래 행이 새 글)
         assert page.counts[PostStatus.PENDING] == 2
         assert page.counts[PostStatus.PUBLISHED] == 1
         assert page.counts[PostStatus.FAILED] == 1
@@ -39,7 +41,7 @@ class TestListPosts:
 
     def test_상태_필터(self):
         page = ListPostsUseCase(_repo()).execute(PostQuery(status=PostStatus.PENDING))
-        assert [s.row_index for s in page.items] == [2, 3]
+        assert [s.row_index for s in page.items] == [3, 2]
         assert page.total == 4  # 개수 요약은 필터와 무관하게 전체 기준
 
     def test_키워드_제목_검색은_대소문자_무시(self):
@@ -90,3 +92,65 @@ def test_키워드_횟수는_사진_설명을_빼고_글_전체에서_센다():
     post = Post(row_index=2, keyword="AI 챗봇",
                 content=PostContent(title="t", body_markdown=body))
     assert summarize(post).keyword_count == 7
+
+
+def _many(n):
+    return InMemoryPostRepository([
+        _post(row, f"글 {row}", PostStatus.PUBLISHED if row % 2 else PostStatus.PENDING)
+        for row in range(2, n + 2)
+    ])
+
+
+class TestPaging:
+    def test_한_쪽에_per_page행만_최신순으로_준다(self):
+        page = ListPostsUseCase(_many(120)).execute(PostQuery(per_page=50))
+        assert len(page.items) == 50
+        assert page.items[0].row_index == 121 and page.items[-1].row_index == 72
+        assert (page.page, page.pages, page.matched) == (1, 3, 120)
+
+    def test_마지막_쪽은_남은_행만(self):
+        page = ListPostsUseCase(_many(120)).execute(PostQuery(page=3, per_page=50))
+        assert [s.row_index for s in page.items] == list(range(21, 1, -1))
+
+    @pytest.mark.parametrize(("asked", "served"), [(0, 1), (-3, 1), (99, 3)])
+    def test_범위를_벗어난_쪽은_가까운_쪽으로(self, asked, served):
+        page = ListPostsUseCase(_many(120)).execute(PostQuery(page=asked, per_page=50))
+        assert page.page == served
+
+    def test_필터_검색_뒤에_페이징하고_집계는_전체_기준(self):
+        uc = ListPostsUseCase(_many(120))
+        page = uc.execute(PostQuery(status=PostStatus.PUBLISHED, per_page=50, page=2))
+        assert page.matched == 60 and page.pages == 2
+        assert all(s.status == PostStatus.PUBLISHED for s in page.items)
+        assert page.total == 120 and page.counts[PostStatus.PENDING] == 60
+        searched = uc.execute(PostQuery(search="글 1", per_page=50))
+        assert searched.matched == len([r for r in range(2, 122) if str(r).startswith("1")])
+
+    def test_결과가_없어도_1쪽(self):
+        page = ListPostsUseCase(_many(3)).execute(PostQuery(search="없는 글", per_page=50))
+        assert (page.items, page.page, page.pages, page.matched) == ((), 1, 1, 0)
+
+    def test_숨길_상태는_목록과_개수_matched에서_뺀다(self):
+        repo = _many(4)
+        next(p for p in repo.find_all() if p.row_index == 5).status = PostStatus.PUBLISHING
+        page = ListPostsUseCase(repo).execute(
+            PostQuery(hidden=frozenset({PostStatus.PUBLISHING}), per_page=50))
+        assert [s.row_index for s in page.items] == [4, 3, 2]
+        assert page.matched == 3
+
+    def test_쪽_크기_0이면_전부(self):
+        page = ListPostsUseCase(_many(120)).execute(PostQuery())
+        assert len(page.items) == 120 and page.pages == 1
+
+    def test_목록은_스냅샷에서_읽고_단건은_저장소에서_읽는다(self):
+        repo = _many(3)
+        snapshot_calls = []
+
+        def snapshot():
+            snapshot_calls.append(1)
+            return [_post(9, "스냅샷 글")]
+
+        uc = ListPostsUseCase(repo, snapshot=snapshot)
+        assert [s.keyword for s in uc.execute(PostQuery()).items] == ["스냅샷 글"]
+        assert snapshot_calls == [1]
+        assert uc.get(2).keyword == "글 2"  # 상세·발행 판단은 늘 최신 시트로

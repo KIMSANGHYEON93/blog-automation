@@ -9,7 +9,7 @@ import hmac
 import logging
 import re
 import secrets
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Callable, Protocol
 from urllib.parse import urlsplit
@@ -32,6 +32,7 @@ from src.application.use_cases.register_keyword import DuplicateKeywordError
 from src.domain.exceptions import InvalidStatusTransitionError
 from src.domain.value_objects.post_status import PostStatus
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
+from src.interface.web.cache import RefreshingCache
 from src.interface.web.experience import register_experience_route
 from src.interface.web.jobs import JobState, PublishJobRunner
 
@@ -88,6 +89,16 @@ class KeywordDesk(Protocol):
 
 
 KEYWORD_MAX_LENGTH = 60
+PAGE_SIZE = 50  # 목록 한 쪽 행 수(#14: 369행 한 번에 그리면 22,703px·첫 바이트 1.5초)
+# 키워드 추천(검색광고 API 2초대·AI-Brain 용어 4초대)은 프로세스 메모리에 들고 있는다.
+# 결과가 비면(API 장애 포함) 1분만 — 그사이 직접 등록은 된다
+KEYWORD_FRESH_SECONDS = 30 * 60
+KEYWORD_EMPTY_FRESH_SECONDS = 60
+KEYWORD_MAX_STALE_SECONDS = 24 * 60 * 60
+KEYWORD_WAIT_SECONDS = 0.8  # 이 안에 못 받으면 화면부터 주고 meta refresh로 다시 연다
+KEYWORD_REFRESH_SECONDS = 2
+# 시트를 고치는 POST가 아닌 것 — 성공해도 목록 캐시를 비우지 않는다
+NON_WRITE_ENDPOINTS = frozenset({"login", "logout"})
 # 잠깐 지나가는 진행 상태 — 대시보드 표·상태 칸에서 숨긴다
 IN_PROGRESS = frozenset({PostStatus.GENERATING, PostStatus.PUBLISHING, PostStatus.REVISING})
 
@@ -120,6 +131,7 @@ def create_app(
     hub_tab: str | None = None,
     photo_store: Callable[[bytes], str | None] | None = None,
     doc_capture: Callable[[list[str]], list[tuple[str, str]]] | None = None,
+    after_write: Callable[[], None] | None = None,  # 시트를 고친 POST 뒤 — 목록 캐시 비우기
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
@@ -139,6 +151,8 @@ def create_app(
     )
     login_throttle = throttle or LoginThrottle()
     _register_guards(app, allowed_hosts, brand_label)
+    if after_write is not None:
+        _register_after_write(app, after_write)
     app.jinja_env.globals["relogin_label"] = relogin_label
     app.jinja_env.globals["approve_hint"] = approve_hint
     app.jinja_env.globals["daily_limit"] = daily_limit  # 목록 상단 발행 현황(없으면 숨김)
@@ -240,6 +254,17 @@ def _register_guards(
         return response
 
 
+def _register_after_write(app: Flask, after_write: Callable[[], None]) -> None:
+    @app.after_request
+    def notify_write(response):  # type: ignore[no-untyped-def]
+        # 거부된 요청(CSRF·409 등)은 시트를 고치지 않았다. 작업(발행·생성)은 시작만 했어도
+        # 비운다 — 다음 목록이 '작업 전' 상태를 오래 붙들지 않게(나머지는 신선 기간이 맡는다)
+        if (request.method == "POST" and response.status_code < 400
+                and request.endpoint not in NON_WRITE_ENDPOINTS):
+            after_write()
+        return response
+
+
 def _register_auth_routes(
     app: Flask, authenticator: AdminAuthenticator, throttle: LoginThrottle,
 ) -> None:
@@ -288,10 +313,13 @@ def _register_dashboard_routes(
     def index():  # type: ignore[no-untyped-def]
         status = _parse_status(request.args.get("status", ""))
         search = request.args.get("q", "")[:100]
-        page = reader.execute(PostQuery(status=status, search=search))
+        page_no = request.args.get("page", "1")
         # 생성중·발행중·수정중은 잠깐 지나가는 상태라 표와 상태 칸에서 뺀다
         # (끊겨 남은 글은 자동 발행 전 고스트 복구가 되돌린다)
-        page = replace(page, items=tuple(p for p in page.items if p.status not in IN_PROGRESS))
+        page = reader.execute(PostQuery(
+            status=status, search=search, page=int(page_no) if page_no.isdigit() else 1,
+            per_page=PAGE_SIZE, hidden=IN_PROGRESS,
+        ))
         return render_template(
             "dashboard.html", page=page,
             statuses=[s for s in PostStatus if s not in IN_PROGRESS],
@@ -419,11 +447,20 @@ def _register_check_routes(
 
 def _register_keyword_routes(app: Flask, desk: KeywordDesk) -> None:
     app.jinja_env.globals["keywords_enabled"] = True
+    suggestions: RefreshingCache[list[KeywordIdea]] = RefreshingCache(
+        desk.suggest, fresh_seconds=KEYWORD_FRESH_SECONDS,
+        max_stale_seconds=KEYWORD_MAX_STALE_SECONDS,
+        fresh_for=lambda ideas: KEYWORD_FRESH_SECONDS if ideas else KEYWORD_EMPTY_FRESH_SECONDS,
+        name="키워드 추천",
+    )
+    suggestions.warm()
 
     @app.get("/keywords")
     def keywords():  # type: ignore[no-untyped-def]
+        ideas = suggestions.get(wait=KEYWORD_WAIT_SECONDS)
         return render_template(
-            "keywords.html", suggestions=desk.suggest(), source=desk.source,
+            "keywords.html", suggestions=ideas or [], loading=ideas is None,
+            refresh_seconds=KEYWORD_REFRESH_SECONDS, source=desk.source,
             max_length=KEYWORD_MAX_LENGTH,
         )
 
@@ -437,6 +474,8 @@ def _register_keyword_routes(app: Flask, desk: KeywordDesk) -> None:
         except DuplicateKeywordError as e:
             flash(f"등록하지 않았습니다 — {e}", "error")
         else:
+            # 방금 등록한 키워드가 캐시된 추천에 다시 뜨지 않게
+            suggestions.update(lambda ideas: [i for i in ideas if i.keyword != keyword])
             flash(
                 f"{row}행에 '{keyword}'을(를) '대기'로 등록했습니다. "
                 "생성은 n8n 02:00 실행 때 됩니다.", "success",

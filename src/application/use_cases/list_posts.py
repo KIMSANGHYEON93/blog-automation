@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Callable
 
 from src.application.use_cases.edit_post import EDITABLE_STATUSES
 from src.application.use_cases.publish_selected_post import publish_blockers
@@ -21,6 +22,9 @@ RECENT_PUBLISHED = 5
 class PostQuery:
     status: PostStatus | None = None
     search: str = ""
+    page: int = 1  # 1부터. 범위를 벗어나면 가까운 쪽으로
+    per_page: int = 0  # 0이면 전부
+    hidden: frozenset[PostStatus] = frozenset()  # 목록·matched에서 뺄 상태(집계 타일은 그대로)
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,9 @@ class PostPage:
     total: int = 0
     published_today: int = 0
     recent_published: tuple[PostSummary, ...] = ()  # 필터와 무관하게 최신 발행 순
+    matched: int = 0  # 필터·검색에 맞는 글 수(쪽 나누기 전)
+    page: int = 1
+    pages: int = 1
 
 
 def summarize(post: Post) -> PostSummary:
@@ -123,14 +130,37 @@ def _matches(post: Post, query: PostQuery) -> bool:
     return needle in post.keyword.lower() or needle in title.lower()
 
 
+def _page_slice(matched: list[Post], query: PostQuery) -> tuple[list[Post], int, int]:
+    """(이 쪽의 글, 쪽 번호, 전체 쪽 수). per_page가 0이면 한 쪽에 전부."""
+    if query.per_page <= 0:
+        return matched, 1, 1
+    pages = max(1, -(-len(matched) // query.per_page))
+    page = min(max(1, query.page), pages)
+    start = (page - 1) * query.per_page
+    return matched[start:start + query.per_page], page, pages
+
+
 class ListPostsUseCase:
-    def __init__(self, repo: PostRepository):
+    """목록(execute)은 snapshot에서, 단건(get)은 늘 저장소에서 읽는다.
+
+    snapshot은 대시보드가 시트 읽기를 잠깐 들고 있는 캐시다 — 목록은 몇십 초 늦어도 되지만
+    상세 화면과 발행 판단은 최신 시트를 봐야 한다.
+    """
+
+    def __init__(self, repo: PostRepository, snapshot: Callable[[], list[Post]] | None = None):
         self._repo = repo
+        self._snapshot = snapshot or repo.find_all
 
     def execute(self, query: PostQuery) -> PostPage:
-        posts = self._repo.find_all()
+        posts = self._snapshot()
         counts = Counter(p.status for p in posts)
-        items = tuple(summarize(p) for p in posts if _matches(p, query))
+        # 시트 아래 행이 나중에 등록된 글 — 최신순
+        matched = sorted(
+            (p for p in posts if p.status not in query.hidden and _matches(p, query)),
+            key=lambda p: p.row_index, reverse=True,
+        )
+        shown, page_no, pages = _page_slice(matched, query)
+        items = tuple(summarize(p) for p in shown)  # 요약(발행 가능 판단)은 이 쪽만
         published = sorted(
             (p for p in posts if p.status == PostStatus.PUBLISHED and p.published_at),
             key=lambda p: p.published_at or datetime.min, reverse=True,
@@ -142,6 +172,7 @@ class ListPostsUseCase:
                 1 for p in published if p.published_at and p.published_at.date() == today
             ),
             recent_published=tuple(summarize(p) for p in published[:RECENT_PUBLISHED]),
+            matched=len(matched), page=page_no, pages=pages,
         )
 
     def get(self, row_index: int) -> PostSummary | None:

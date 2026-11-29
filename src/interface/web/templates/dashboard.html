@@ -100,6 +100,20 @@
       </tbody>
     </table>
   </div>
+  {% if page.pages > 1 %}
+  {% set status_arg = selected_status.value if selected_status else None %}
+  <nav class="pager" aria-label="쪽 이동">
+    {% if page.page > 1 %}
+    <a href="{{ url_for('index', status=status_arg, q=search or None, page=1) }}">« 처음</a>
+    <a href="{{ url_for('index', status=status_arg, q=search or None, page=page.page - 1) }}" rel="prev">‹ 이전</a>
+    {% endif %}
+    <span class="sub">{{ page.page }} / {{ page.pages }}쪽 · {{ page.matched }}건</span>
+    {% if page.page < page.pages %}
+    <a href="{{ url_for('index', status=status_arg, q=search or None, page=page.page + 1) }}" rel="next">다음 ›</a>
+    <a href="{{ url_for('index', status=status_arg, q=search or None, page=page.pages) }}">끝 »</a>
+    {% endif %}
+  </nav>
+  {% endif %}
 </section>
 
 {% if recent_jobs %}

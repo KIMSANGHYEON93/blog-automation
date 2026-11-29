@@ -54,9 +54,9 @@ class RefreshingCache(Generic[T]):
         self._error: Exception | None = None
 
     def warm(self) -> None:
-        """뒤에서 미리 읽어 둔다(앱 시작 때)."""
+        """뒤에서 미리 읽어 둔다(앱 시작 때). 성공하면 INFO 한 줄 — 운영에서 돌았는지 확인용."""
         with self._lock:
-            self._begin_load()
+            self._begin_load(announce=True)
 
     def invalidate(self) -> None:
         """값을 버리고 바로 새로 읽기 시작한다 — 대시보드에서 시트를 고친 직후."""
@@ -98,7 +98,7 @@ class RefreshingCache(Generic[T]):
     def _fresh(self, value: T) -> float:
         return self._fresh_for(value) if self._fresh_for else self._fresh_seconds
 
-    def _begin_load(self) -> threading.Event:
+    def _begin_load(self, announce: bool = False) -> threading.Event:
         """이번 세대의 읽기가 진행 중이면 그것을, 아니면 새로 시작한다. 잠금 안에서 부른다."""
         loading = self._loading
         if (loading is not None and not loading.is_set()
@@ -107,10 +107,11 @@ class RefreshingCache(Generic[T]):
         event = threading.Event()
         generation = self._generation
         self._loading, self._loading_generation, self._error = event, generation, None
-        self._start(lambda: self._run(generation, event))
+        self._start(lambda: self._run(generation, event, announce))
         return event
 
-    def _run(self, generation: int, event: threading.Event) -> None:
+    def _run(self, generation: int, event: threading.Event, announce: bool = False) -> None:
+        started = time.monotonic()
         try:
             value = self._load()
         except Exception as e:  # 다음 요청이 다시 읽는다 — 값이 있으면 그것을 계속 준다
@@ -120,7 +121,12 @@ class RefreshingCache(Generic[T]):
                     self._error = e
         else:
             with self._lock:
-                if generation == self._generation:
+                kept = generation == self._generation
+                if kept:
                     self._value, self._loaded_at = value, self._clock()
+            if announce and kept:  # invalidate로 버려진 결과는 '완료'로 남기지 않는다
+                size = f"{len(value)}건, " if hasattr(value, "__len__") else ""
+                logger.info(f"{self._name} 미리 읽기 완료: {size}"
+                            f"{time.monotonic() - started:.1f}초")
         finally:
             event.set()

@@ -1276,3 +1276,89 @@ class TestQaFixes:
         resp = _paging_client(120).get(f"/?page={page}")
         assert resp.status_code == 200
         assert "1 / 3쪽" in resp.get_data(as_text=True)
+
+
+FAKE_KEY = "AIzaSyFAKE_traceback-0123456789abcdefghij"
+
+
+class TestTracebackMasking:
+    def _client(self, list_posts):
+        app = create_app(
+            authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
+            list_posts=list_posts,
+            job_runner=PublishJobRunner(
+                publish=lambda row: ManualPublishResult(ManualPublishOutcome.PUBLISHED, row, "ok"),
+            ),
+            secret_key="test-secret-key-0123456789",
+        )
+        app.config["PROPAGATE_EXCEPTIONS"] = False  # 운영처럼 500 응답 + 트레이스백 로그
+        client = app.test_client()
+        html = client.get("/login").get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+        client.post("/login", data={"username": "admin", "password": PASSWORD,
+                                    "csrf_token": token})
+        return client
+
+    def test_시트_읽기_실패로_500이_나도_로그에_키가_없다(self, caplog):
+        from src.interface.web.cache import RefreshingCache
+
+        def failing_read():
+            raise RuntimeError(
+                "403 for url: https://sheets.googleapis.com/v4/x?alt=json&key=" + FAKE_KEY)
+
+        listing = RefreshingCache(failing_read, fresh_seconds=30, max_stale_seconds=600,
+                                  start=lambda fn: fn())
+        repo = InMemoryPostRepository([])
+        client = self._client(ListPostsUseCase(repo, snapshot=lambda: listing.get() or []))
+        caplog.set_level("INFO")
+        resp = client.get("/")
+        assert resp.status_code == 500
+        assert FAKE_KEY not in resp.get_data(as_text=True)
+        assert "Traceback" in caplog.text and "RuntimeError" in caplog.text  # 원인은 남긴다
+        assert caplog.text.count("AIza") == 0
+        assert "key=***" in caplog.text
+
+    def test_상세_화면_예외도_가린다(self, caplog):
+        class Broken:
+            def execute(self, query):
+                raise ValueError(f"token={FAKE_KEY}")
+
+            def get(self, row_index):
+                raise ValueError(f"https://api.telegram.org/bot123456:{FAKE_KEY}/x")
+
+        client = self._client(Broken())
+        caplog.set_level("INFO")
+        assert client.get("/posts/2").status_code == 500
+        assert client.get("/").status_code == 500
+        assert caplog.text.count("Traceback") == 2
+        assert FAKE_KEY not in caplog.text and "AIza" not in caplog.text
+
+
+def test_형식이_틀린_로그_호출도_요청을_깨지_않는다(caplog):
+    """필터가 getMessage()에서 TypeError를 올리면 그 요청이 500이 된다 — 원문을 가려 쓴다."""
+    import logging
+
+    from src.interface.web.app import SecretMaskingFilter
+
+    record = logging.LogRecord("t", logging.ERROR, __file__, 1, "%d broken key=" + FAKE_KEY,
+                               ("notanint",), None)
+    assert SecretMaskingFilter().filter(record) is True
+    assert FAKE_KEY not in record.getMessage() and "broken" in record.getMessage()
+
+    app = create_app(
+        authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
+        list_posts=ListPostsUseCase(InMemoryPostRepository([])),
+        job_runner=PublishJobRunner(publish=lambda row: None),
+        secret_key="test-secret-key-0123456789",
+    )
+
+    @app.get("/broken-log")
+    def broken_log():  # type: ignore[no-untyped-def]
+        app.logger.error("%d broken", "notanint")
+        return "ok"
+
+    client = app.test_client()
+    html = client.get("/login").get_data(as_text=True)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+    client.post("/login", data={"username": "admin", "password": PASSWORD, "csrf_token": token})
+    assert client.get("/broken-log").status_code == 200

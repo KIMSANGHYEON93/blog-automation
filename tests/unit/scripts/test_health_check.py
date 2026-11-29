@@ -542,6 +542,7 @@ def test_run_checks가_새_점검_셋을_모두_호출한다(monkeypatch):
     monkeypatch.setattr(hc, "collect_power", lambda: called.append("power") or [])
     monkeypatch.setattr(hc, "collect_wake", lambda now: called.append("wake") or [])
     monkeypatch.setattr(hc, "check_backup", lambda d, now: called.append("backup") or [])
+    monkeypatch.setattr(hc, "collect_grounding", lambda now: [])
     hc.run_checks(_NOW)
     assert {"power", "wake", "backup"} <= set(called)
 
@@ -636,3 +637,84 @@ def test_백업_이름이_전부_잘못되면_없음으로_본다(tmp_path):
     (root / "n8n" / "n8n_99999999_999999.tar.gz").write_bytes(b"x")
     found = hc.check_backup(root, datetime(2026, 11, 27, 9, 30, tzinfo=hc.KST))
     assert any("n8n 백업 없음" in f.detail for f in found)
+
+
+# --- Grounding 검색 0회 건수 (#21) ------------------------------------------------------------
+# n8n Apply Research 가 재시도까지 검색 0회인 글의 비고(Y열)에 '[Grounding 미실행]'을 붙인다.
+# 생성일시(Z열)는 n8n이 UTC 'YYYY-MM-DD HH:MM:SS'로 쓴다(시가 한 자리인 예전 행도 있다).
+
+def _row(note, created):
+    return {"비고": note, "생성일시": created}
+
+
+def test_grounding_0회는_최근_24시간에_생성된_플래그_행만_센다():
+    now = datetime(2026, 11, 29, 9, 30, tzinfo=hc.KST)  # = 11/29 00:30 UTC
+    rows = [
+        _row("[Grounding 미실행]", "2026-11-28 16:02:13"),  # 01:02 KST — 오늘 실행
+        _row("생성요청 [Grounding 미실행]", "2026-11-28 17:01:00"),  # 02:01 KST — 기존 비고 뒤
+        _row("[Grounding 미실행]", "2026-11-27 16:02:13"),  # 어제 실행 — 제외
+        _row("", "2026-11-28 16:05:00"),  # 검색 성공 — 제외
+        _row("[Grounding 미실행]", ""),  # 생성일시 없음 — 제외
+    ]
+    assert hc.count_grounding_zero(rows, now) == 2
+
+
+def test_grounding_생성일시는_한_자리_시와_깨진_값을_견딘다():
+    now = datetime(2026, 11, 29, 9, 30, tzinfo=hc.KST)
+    rows = [_row("[Grounding 미실행]", "2026-11-28 6:35:38"), _row("[Grounding 미실행]", "어제")]
+    assert hc.count_grounding_zero(rows, now) == 1
+
+
+def test_grounding_0회가_없으면_요약에_한_줄_정상으로_들어간다():
+    findings = hc.check_grounding({"티스토리": 0, "네이버": 0})
+    assert _levels(findings) == [hc.OK]
+    assert findings[0].detail == "Grounding 0회 없음"
+    assert "Grounding 0회 없음" in hc.render_summary(findings, NOW)
+
+
+def test_grounding_0회가_있으면_블로그별_건수를_한_줄_경고로_알린다():
+    findings = hc.check_grounding({"티스토리": 2, "네이버": 0})
+    assert _levels(findings) == [hc.WARN]
+    assert findings[0].detail == (
+        "검색 0회로 생성된 글 2건 (티스토리 2 · 네이버 0) — 비고 '[Grounding 미실행]'"
+    )
+    assert "검색 0회로 생성된 글 2건" in hc.render_message(findings, NOW)
+
+
+def test_grounding_시트_조회가_실패하면_경고하고_시크릿은_없다(monkeypatch):
+    def fail(now):
+        raise OSError("connect failed key=SECRETVALUE")
+
+    monkeypatch.setattr(hc, "_read_grounding_rows", fail)
+    found = hc.collect_grounding(NOW)
+    assert _levels(found) == [hc.WARN]
+    assert "SECRETVALUE" not in found[0].detail
+
+
+def test_grounding_수집은_두_탭을_블로그별로_센다(monkeypatch):
+    rows = {"티스토리": [_row("[Grounding 미실행]", "2026-11-24 16:02:13")], "네이버": []}
+    monkeypatch.setattr(hc, "_read_grounding_rows", lambda now: rows)
+    found = hc.collect_grounding(NOW)
+    assert "티스토리 1 · 네이버 0" in found[0].detail
+
+
+def test_grounding_시트_열은_머리글로_찾는다():
+    values = [["비고", "생성일시"], ["[Grounding 미실행]", "2026-11-28 16:02:13"], ["메모"]]
+    assert hc.rows_from_columns(values) == [
+        {"비고": "[Grounding 미실행]", "생성일시": "2026-11-28 16:02:13"},
+        {"비고": "메모", "생성일시": ""},
+    ]
+
+
+def test_run_checks가_grounding_점검도_호출한다(monkeypatch):
+    called = []
+    for name in ("collect_launchd", "collect_n8n", "collect_power"):
+        monkeypatch.setattr(hc, name, lambda *a: [])
+    monkeypatch.setattr(hc, "collect_wake", lambda now: [])
+    monkeypatch.setattr(hc, "check_backup", lambda d, now: [])
+    monkeypatch.setattr(hc, "check_publish_log", lambda *a: [])
+    monkeypatch.setattr(hc, "check_log_freshness", lambda *a: [])
+    monkeypatch.setattr(hc, "check_lock", lambda *a: [])
+    monkeypatch.setattr(hc, "collect_grounding", lambda now: called.append("grounding") or [])
+    hc.run_checks(NOW)
+    assert called == ["grounding"]

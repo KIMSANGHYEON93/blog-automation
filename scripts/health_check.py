@@ -2,7 +2,8 @@
 
 점검 항목: launchd 마지막 종료 코드·상주 서비스 PID, 당일 발행 결과(발행 로그), 로그 신선도,
 `.pipeline_b.lock` 정체, n8n 컨테이너 상태, 전날 01:00(KST) n8n Content Generation 실행 여부,
-전원(충전기·배터리 잔량), 다음 01:00·09:00 실행 앞 깨우기 예약, 최근 n8n·Sheets 백업 시각.
+전원(충전기·배터리 잔량), 다음 01:00·09:00 실행 앞 깨우기 예약, 최근 n8n·Sheets 백업 시각,
+지난 24시간 검색(grounding) 0회로 생성된 글 수(시트 비고 '[Grounding 미실행]', #21).
 
 아무것도 고치지 않는다(자동 복구 없음). 정상이면 보내지 않는다(`--daily-summary`면 정상도 1건).
 `--dry-run`은 메시지만 출력하고 보내지 않는다. 비밀값(토큰 등)은 출력하지 않는다.
@@ -58,6 +59,11 @@ WAKE_SLOT_HOURS = (1, 9)  # 맥이 깨어 있어야 하는 정기 실행 시각(
 WAKE_LEAD_MINUTES = 90  # 실행 앞 이 시간 안에 깨우기 예약이 있어야 한다(예약은 실행 5분 전)
 BACKUP_DIR = Path(os.getenv("BLOG_BACKUP_DIR") or PROJECT_DIR / "backups")  # backup.py 와 같은 규약
 BACKUP_MAX_AGE_HOURS = 26  # 03:30 일일 백업 + 여유 2시간 30분
+# n8n Apply Research 가 재시도까지 검색 0회인 글의 비고(Y열)에 붙이는 표시(#21, apply_research.js)
+GROUNDING_FLAG = "[Grounding 미실행]"
+GROUNDING_WINDOW_HOURS = 24  # 09:30 요약 기준 지난 하루(01:00 티스토리·02:00 네이버 생성)
+GROUNDING_RANGE = "Y:Z"  # 비고·생성일시 — 5MB 넘는 탭 전체 대신 두 열만 읽는다
+GROUNDING_TABS = (("티스토리", None), ("네이버", "NAVER_SHEET_TAB"))  # None = 첫 탭
 PMSET = "/usr/bin/pmset"
 # launchd 기본 PATH(/usr/bin:/bin:/usr/sbin:/sbin)에는 docker 가 없어 후보 경로를 직접 본다
 DOCKER_CANDIDATES = (
@@ -315,6 +321,48 @@ def check_backup(backup_dir: Path, now: datetime) -> list:
     return errors or [Finding(OK, "백업", " · ".join(oks))]
 
 
+def _parse_created_at(text: str) -> datetime | None:
+    """n8n 생성일시(UTC, 'YYYY-MM-DD H:MM:SS' — 시가 한 자리인 행도 있다)."""
+    try:
+        return datetime.strptime(text.strip(), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def count_grounding_zero(rows: list, now: datetime) -> int:
+    """비고에 GROUNDING_FLAG 가 있고 최근 GROUNDING_WINDOW_HOURS 안에 생성된 행 수."""
+    since = now - timedelta(hours=GROUNDING_WINDOW_HOURS)
+    count = 0
+    for row in rows:
+        if GROUNDING_FLAG not in str(row.get("비고", "")):
+            continue
+        created = _parse_created_at(str(row.get("생성일시", "")))
+        if created is not None and since < created <= now:
+            count += 1
+    return count
+
+
+def check_grounding(counts: dict) -> list:
+    """counts: {블로그: 건수}. 0건이면 요약에 들어갈 정상 한 줄, 있으면 경고 한 줄."""
+    total = sum(counts.values())
+    if total == 0:
+        return [Finding(OK, "Grounding", "Grounding 0회 없음")]
+    per_blog = " · ".join(f"{blog} {n}" for blog, n in counts.items())
+    detail = f"검색 0회로 생성된 글 {total}건 ({per_blog}) — 비고 '{GROUNDING_FLAG}'"
+    return [Finding(WARN, "Grounding", detail)]
+
+
+def rows_from_columns(values: list) -> list:
+    """시트 범위 값(첫 행 머리글)을 dict 목록으로. 끝의 빈 칸이 잘린 행도 채운다."""
+    if not values:
+        return []
+    header = values[0]
+    return [
+        {name: (row[i] if i < len(row) else "") for i, name in enumerate(header)}
+        for row in values[1:]
+    ]
+
+
 def render_message(findings: list, now: datetime) -> str | None:
     """이상(ERROR·WARN)이 있으면 본문, 없으면 None."""
     problems = [f for f in findings if f.level in (ERROR, WARN)]
@@ -439,6 +487,42 @@ def collect_wake(now: datetime) -> list:
         return [Finding(WARN, "깨우기", f"pmset 조회 실패: {type(e).__name__}")]
 
 
+def _read_grounding_rows(now: datetime) -> dict:
+    """두 블로그 탭의 비고·생성일시 열(읽기 전용). backup.py 와 같은 자격증명 규약."""
+    import gspread
+    from dotenv import load_dotenv
+    from google.oauth2.service_account import Credentials
+
+    load_dotenv(PROJECT_DIR / ".env")
+    creds_path = os.getenv("GOOGLE_CREDS", "credentials.json")
+    if not os.path.isabs(creds_path):
+        creds_path = str(PROJECT_DIR / creds_path)
+    scopes = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+    client = gspread.authorize(Credentials.from_service_account_file(creds_path, scopes=scopes))
+    # 읽기 전용 범위로는 제목 검색(Drive)이 막히므로 backup.py 처럼 SHEET_ID 를 먼저 쓴다
+    sheet_id = os.getenv("SHEET_ID", "")
+    spreadsheet = (
+        client.open_by_key(sheet_id) if sheet_id
+        else client.open(os.getenv("SHEET_NAME", "keyword_calendar_v2"))
+    )
+    rows = {}
+    for blog, tab_env in GROUNDING_TABS:
+        sheet = (
+            spreadsheet.worksheet(os.getenv(tab_env, "naver_calendar")) if tab_env
+            else spreadsheet.sheet1
+        )
+        rows[blog] = rows_from_columns(sheet.get(GROUNDING_RANGE))
+    return rows
+
+
+def collect_grounding(now: datetime) -> list:
+    try:
+        rows = _read_grounding_rows(now)
+    except Exception as e:  # 시트 조회 실패가 헬스 체크 전체를 멈추면 안 된다
+        return [Finding(WARN, "Grounding", f"시트 조회 실패: {type(e).__name__}")]
+    return check_grounding({blog: count_grounding_zero(r, now) for blog, r in rows.items()})
+
+
 def run_checks(now: datetime) -> list:
     findings = []
     findings += collect_launchd()
@@ -449,6 +533,7 @@ def run_checks(now: datetime) -> list:
     findings += collect_power()
     findings += collect_wake(now)
     findings += check_backup(BACKUP_DIR, now)
+    findings += collect_grounding(now)
     return fold_kakao_block(findings, kakao_blocked_today(KAKAO_BLOCK_FILE, now))
 
 

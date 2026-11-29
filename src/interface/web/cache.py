@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _MISSING = object()
+GET_ATTEMPTS = 3  # 읽는 사이 invalidate가 겹칠 때 다시 읽는 횟수
 
 
 def _background(fn: Callable[[], None]) -> None:
@@ -71,24 +72,28 @@ class RefreshingCache(Generic[T]):
                 self._value = change(self._value)  # type: ignore[arg-type]
 
     def get(self, wait: float | None = None) -> T | None:
-        with self._lock:
-            if self._value is not _MISSING:
-                value: T = self._value  # type: ignore[assignment]
-                age = self._clock() - self._loaded_at
-                if age < self._fresh(value):
-                    return value
-                event = self._begin_load()
-                if age < self._max_stale:
-                    return value
-            else:
-                event = self._begin_load()
-        event.wait(wait)
-        with self._lock:
-            if self._value is not _MISSING:
-                return self._value  # type: ignore[return-value]
-            if event.is_set() and self._error is not None:
-                raise self._error
-        return None
+        """값을 준다. wait 안에 못 읽으면 None, 읽기가 실패하면 그 예외를 올린다."""
+        for _ in range(GET_ATTEMPTS):
+            with self._lock:
+                if self._value is not _MISSING:
+                    value: T = self._value  # type: ignore[assignment]
+                    age = self._clock() - self._loaded_at
+                    if age < self._fresh(value):
+                        return value
+                    event = self._begin_load()
+                    if age < self._max_stale:
+                        return value
+                else:
+                    event = self._begin_load()
+            if not event.wait(wait):
+                return None  # 시간 초과 — 읽기는 뒤에서 계속된다
+            with self._lock:
+                if self._value is not _MISSING:
+                    return self._value  # type: ignore[return-value]
+                if self._loading is event and self._error is not None:
+                    raise self._error
+            # 기다리던 읽기가 끝나기 전에 invalidate됐다 — 결과는 버려졌으니 새 세대를 다시 읽는다
+        raise RuntimeError(f"{self._name}: 읽는 동안 계속 무효화돼 값을 얻지 못했습니다")
 
     def _fresh(self, value: T) -> float:
         return self._fresh_for(value) if self._fresh_for else self._fresh_seconds

@@ -18,6 +18,7 @@ from flask import (
     Flask,
     abort,
     flash,
+    g,
     make_response,
     redirect,
     render_template,
@@ -89,6 +90,7 @@ class KeywordDesk(Protocol):
 
 
 KEYWORD_MAX_LENGTH = 60
+PAGE_PARAM = re.compile(r"[0-9]{1,6}")  # ASCII 숫자만 — '²'·5000자리 숫자는 int()에서 500
 PAGE_SIZE = 50  # 목록 한 쪽 행 수(#14: 369행 한 번에 그리면 22,703px·첫 바이트 1.5초)
 # 키워드 추천(검색광고 API 2초대·AI-Brain 용어 4초대)은 프로세스 메모리에 들고 있는다.
 # 결과가 비면(API 장애 포함) 1분만 — 그사이 직접 등록은 된다
@@ -245,6 +247,8 @@ def _register_guards(
                 abort(400, description="CSRF 토큰이 유효하지 않습니다")
         if request.endpoint not in PUBLIC_ENDPOINTS and not session.get("admin"):
             return redirect(url_for("login"))
+        # 여기까지 온 POST만 인증·CSRF를 통과했다 — 목록 캐시 무효화는 이것만 본다
+        g.write_allowed = request.method == "POST" and bool(session.get("admin"))
         return None
 
     @app.after_request
@@ -259,7 +263,7 @@ def _register_after_write(app: Flask, after_write: Callable[[], None]) -> None:
     def notify_write(response):  # type: ignore[no-untyped-def]
         # 거부된 요청(CSRF·409 등)은 시트를 고치지 않았다. 작업(발행·생성)은 시작만 했어도
         # 비운다 — 다음 목록이 '작업 전' 상태를 오래 붙들지 않게(나머지는 신선 기간이 맡는다)
-        if (request.method == "POST" and response.status_code < 400
+        if (g.get("write_allowed") and response.status_code < 400
                 and request.endpoint not in NON_WRITE_ENDPOINTS):
             after_write()
         return response
@@ -313,11 +317,12 @@ def _register_dashboard_routes(
     def index():  # type: ignore[no-untyped-def]
         status = _parse_status(request.args.get("status", ""))
         search = request.args.get("q", "")[:100]
-        page_no = request.args.get("page", "1")
+        page_arg = request.args.get("page", "1")
+        page_no = int(page_arg) if PAGE_PARAM.fullmatch(page_arg) else 1
         # 생성중·발행중·수정중은 잠깐 지나가는 상태라 표와 상태 칸에서 뺀다
         # (끊겨 남은 글은 자동 발행 전 고스트 복구가 되돌린다)
         page = reader.execute(PostQuery(
-            status=status, search=search, page=int(page_no) if page_no.isdigit() else 1,
+            status=status, search=search, page=page_no,
             per_page=PAGE_SIZE, hidden=IN_PROGRESS,
         ))
         return render_template(

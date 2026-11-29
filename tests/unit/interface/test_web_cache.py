@@ -162,3 +162,39 @@ def test_update로_들고_있는_값을_고친다():
     assert cache.get() == ["a", "b"]
     cache.update(lambda v: [x for x in v if x != "a"])
     assert cache.get() == ["b"]
+
+
+def test_읽는_사이_invalidate되면_None_대신_새로_읽은_값을_준다():
+    loader = Loader()
+    pending: list = []
+    cache = _cache(loader, start=pending.append)
+    cache.warm()  # 읽기 A 진행 중
+    got: list = []
+    getter = threading.Thread(target=lambda: got.append(cache.get()))
+    getter.start()
+    threading.Event().wait(0.05)  # getter가 A를 기다리는 중
+    cache.invalidate()  # 읽기 B 시작
+    pending.pop(0)()  # 늦게 끝난 A — 버려진다
+    threading.Event().wait(0.05)
+    pending.pop(0)()  # B
+    getter.join(2)
+    assert got == [2]  # A(1)는 버리고 B(2)
+
+
+def test_계속_무효화되면_None이_아니라_오류를_올린다():
+    holder: list = []
+
+    def invalidated_while_loading(fn):
+        holder[0].invalidate_generation_only()  # 읽기가 끝나기 직전마다 다른 요청이 시트를 고쳤다
+        fn()
+
+    class Racing(RefreshingCache):
+        def invalidate_generation_only(self):
+            with self._lock:
+                self._generation += 1
+
+    cache = Racing(lambda: 1, fresh_seconds=30, max_stale_seconds=600,
+                   start=invalidated_while_loading)
+    holder.append(cache)
+    with pytest.raises(RuntimeError, match="무효화"):
+        cache.get()

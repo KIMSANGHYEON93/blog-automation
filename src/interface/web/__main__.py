@@ -40,6 +40,7 @@ from src.application.use_cases.suggest_volume_keywords import (
     KeywordPillar,
     SuggestVolumeKeywordsUseCase,
 )
+from src.domain.entities.post import Post
 from src.domain.services.internal_link_service import InternalLinkService
 from src.domain.services.quota_manager import QuotaManager
 from src.domain.value_objects.post_status import PostStatus
@@ -346,6 +347,13 @@ def _load_settings() -> DashboardSettings | None:
         return None
 
 
+def _required(posts: list[Post] | None) -> list[Post]:
+    """기다림 없는 get()은 None을 주지 않는다 — 혹시 주면 빈 목록('0건')으로 숨기지 않고 오류로."""
+    if posts is None:
+        raise RuntimeError("목록을 읽지 못했습니다")
+    return posts
+
+
 def _build_app(
     platform: str, settings: DashboardSettings, throttle: LoginThrottle | None = None,
     hub_tab: str | None = None,
@@ -367,7 +375,7 @@ def _build_app(
     listing.warm()
     return create_app(
         authenticator=AdminAuthenticator(settings.admin_user, settings.admin_password_hash),
-        list_posts=ListPostsUseCase(repo, snapshot=lambda: listing.get() or []),
+        list_posts=ListPostsUseCase(repo, snapshot=lambda: _required(listing.get())),
         after_write=listing.invalidate,
         job_runner=PublishJobRunner(
             publish=_build_publisher(config, repo, profile),

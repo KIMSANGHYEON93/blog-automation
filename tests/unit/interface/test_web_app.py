@@ -1258,3 +1258,21 @@ class TestKeywordLoading:
         token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
         client.post("/keywords", data={"keyword": "RAG란", "csrf_token": token})
         assert 'value="RAG란"' not in client.get("/keywords").get_data(as_text=True)
+
+
+class TestQaFixes:
+    def test_세션_없는_POST는_로그인으로_보내고_캐시를_비우지_않는다(self):
+        calls = []
+        client = _paging_client(3, after_write=lambda: calls.append(1))
+        calls.clear()
+        anon = client.application.test_client()  # 세션 없음
+        resp = anon.post("/posts/2/archive", data={"csrf_token": "x"})
+        assert resp.status_code == 302 and "/login" in resp.headers["Location"]
+        assert calls == []
+
+    @pytest.mark.parametrize("page", ["%C2%B2", "%D9%A3", "9" * 5000, "1e3", "%202"],
+                             ids=["위첨자2", "아랍숫자3", "5000자리", "지수", "공백"])
+    def test_이상한_쪽_번호는_1쪽(self, page):
+        resp = _paging_client(120).get(f"/?page={page}")
+        assert resp.status_code == 200
+        assert "1 / 3쪽" in resp.get_data(as_text=True)

@@ -1117,3 +1117,162 @@ class TestApproveHint:
         page = self._running_login_page()
         assert "승인하세요" in page
         assert "네이버" not in page
+
+
+def _paging_client(rows, after_write=None):
+    repo = InMemoryPostRepository([
+        _post(row, f"글{row:03d}", PostStatus.PUBLISHED if row % 2 else PostStatus.PENDING)
+        for row in range(2, rows + 2)
+    ])
+    app = create_app(
+        authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
+        list_posts=ListPostsUseCase(repo),
+        job_runner=PublishJobRunner(
+            publish=lambda row: ManualPublishResult(ManualPublishOutcome.PUBLISHED, row, "ok"),
+        ),
+        secret_key="test-secret-key-0123456789",
+        edit_post=EditPostUseCase(repo),
+        clock=lambda: NOON,
+        after_write=after_write,
+    )
+    app.config["TESTING"] = True
+    client = app.test_client()
+    html = client.get("/login").get_data(as_text=True)
+    token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+    client.post("/login", data={"username": "admin", "password": PASSWORD, "csrf_token": token})
+    return client
+
+
+def _rows(html):
+    return [int(r) for r in re.findall(r'<div class="kw">글(\d+)</div>', html)]
+
+
+class TestListPaging:
+    def test_첫_쪽은_최신_50행(self):
+        html = _paging_client(120).get("/").get_data(as_text=True)
+        rows = _rows(html)
+        assert len(rows) == 50 and rows[0] == 121 and rows[-1] == 72
+        assert "1 / 3쪽" in html
+
+    def test_쪽_링크는_JS없이_GET_쿼리로_필터와_검색을_유지한다(self):
+        client = _paging_client(120)
+        html = client.get("/?status=발행완료&q=글&page=1").get_data(as_text=True)
+        nxt = re.search(r'<a[^>]*rel="next"[^>]*href="([^"]+)"', html) or re.search(
+            r'<a[^>]*href="([^"]+)"[^>]*rel="next"', html)
+        assert nxt, "다음 쪽 링크 없음"
+        href = nxt.group(1).replace("&amp;", "&")
+        assert "page=2" in href and "q=" in href and "status=" in href
+        second = client.get(href).get_data(as_text=True)
+        assert all(r % 2 for r in _rows(second))  # 발행완료(홀수 행)만
+        assert "2 / 2쪽" in second
+        assert "<script" not in second
+
+    def test_집계_타일은_필터와_쪽에_상관없이_전체_기준(self):
+        html = _paging_client(120).get("/?status=발행완료&page=2").get_data(as_text=True)
+        assert re.search(r'전체</span><span class="stat-value">120<', html)
+        assert re.search(r'발행대기</span>\s*<span class="stat-value">60<', html)
+
+    @pytest.mark.parametrize("page", ["abc", "-1", "0", "999"])
+    def test_잘못된_쪽_번호도_화면을_연다(self, page):
+        resp = _paging_client(120).get(f"/?page={page}")
+        assert resp.status_code == 200 and len(_rows(resp.get_data(as_text=True))) in (20, 50)
+
+    def test_한_쪽이면_쪽_이동을_보이지_않는다(self):
+        html = _paging_client(10).get("/").get_data(as_text=True)
+        assert 'rel="next"' not in html and "쪽</" not in html
+
+
+class TestAfterWrite:
+    def test_대시보드에서_시트를_고치면_목록_캐시를_비운다(self):
+        calls = []
+        client = _paging_client(3, after_write=lambda: calls.append(1))
+        calls.clear()  # 로그인 POST는 시트를 고치지 않는다
+        html = client.get("/posts/2").get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+        client.post("/posts/2/archive", data={"csrf_token": token})
+        assert calls == [1]
+
+    def test_거부된_요청은_캐시를_비우지_않는다(self):
+        calls = []
+        client = _paging_client(3, after_write=lambda: calls.append(1))
+        calls.clear()
+        client.post("/posts/2/archive", data={"csrf_token": "wrong"})
+        assert calls == []
+
+
+class TestKeywordLoading:
+    def _client(self, desk):
+        app = create_app(
+            authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
+            list_posts=ListPostsUseCase(InMemoryPostRepository([])),
+            job_runner=PublishJobRunner(
+                publish=lambda row: ManualPublishResult(ManualPublishOutcome.PUBLISHED, row, "ok"),
+            ),
+            secret_key="test-secret-key-0123456789",
+            keywords=desk,
+        )
+        app.config["TESTING"] = True
+        client = app.test_client()
+        html = client.get("/login").get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+        client.post("/login", data={"username": "admin", "password": PASSWORD,
+                                    "csrf_token": token})
+        return client
+
+    def test_추천이_늦으면_먼저_화면을_주고_meta_refresh로_다시_연다(self):
+        gate = threading.Event()
+
+        class SlowDesk(_FakeDesk):
+            def suggest(self):
+                gate.wait(5)
+                return super().suggest()
+
+        client = self._client(SlowDesk())
+        try:
+            html = client.get("/keywords").get_data(as_text=True)
+            assert '<meta http-equiv="refresh"' in html
+            assert "불러오는 중" in html
+            assert 'name="keyword"' in html  # 직접 등록은 바로 쓸 수 있다
+        finally:
+            gate.set()
+        for _ in range(50):
+            html = client.get("/keywords").get_data(as_text=True)
+            if 'value="RAG란"' in html:
+                break
+            threading.Event().wait(0.05)
+        assert 'value="RAG란"' in html and 'http-equiv="refresh"' not in html
+
+    def test_추천은_한_번만_조회하고_등록한_키워드는_추천에서_뺀다(self):
+        class CountingDesk(_FakeDesk):
+            calls = 0
+
+            def suggest(self):
+                CountingDesk.calls += 1
+                return super().suggest()
+
+        desk = CountingDesk()
+        client = self._client(desk)
+        client.get("/keywords")
+        html = client.get("/keywords").get_data(as_text=True)
+        assert CountingDesk.calls == 1
+        token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+        client.post("/keywords", data={"keyword": "RAG란", "csrf_token": token})
+        assert 'value="RAG란"' not in client.get("/keywords").get_data(as_text=True)
+
+
+class TestQaFixes:
+    def test_세션_없는_POST는_로그인으로_보내고_캐시를_비우지_않는다(self):
+        calls = []
+        client = _paging_client(3, after_write=lambda: calls.append(1))
+        calls.clear()
+        anon = client.application.test_client()  # 세션 없음
+        resp = anon.post("/posts/2/archive", data={"csrf_token": "x"})
+        assert resp.status_code == 302 and "/login" in resp.headers["Location"]
+        assert calls == []
+
+    @pytest.mark.parametrize("page", ["%C2%B2", "%D9%A3", "9" * 5000, "1e3", "%202"],
+                             ids=["위첨자2", "아랍숫자3", "5000자리", "지수", "공백"])
+    def test_이상한_쪽_번호는_1쪽(self, page):
+        resp = _paging_client(120).get(f"/?page={page}")
+        assert resp.status_code == 200
+        assert "1 / 3쪽" in resp.get_data(as_text=True)

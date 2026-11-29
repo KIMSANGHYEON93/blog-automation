@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}{% if loading %}<meta http-equiv="refresh" content="{{ refresh_seconds }}">{% endif %}{% endblock %}
 {% block title %}키워드 · {{ brand_label }}{% endblock %}
 {% block content %}
 <p><a class="back" href="{{ url_for('index') }}">← 목록</a></p>
@@ -13,6 +14,10 @@
 </section>
 
 <section class="card">
+  {% if loading %}
+  <h2>추천 — {{ source }}</h2>
+  <p class="notice notice-info">추천을 불러오는 중입니다… 이 페이지는 {{ refresh_seconds }}초 뒤 다시 열립니다. 위에서 직접 등록은 지금 할 수 있습니다.</p>
+  {% else %}
   <h2>추천 ({{ suggestions|length }}건) — {{ source }}, 두 탭과 겹치지 않는 것만</h2>
   {% if suggestions %}
   <table class="plain">
@@ -36,6 +41,7 @@
   </table>
   {% else %}
   <p class="sub">추천할 키워드가 없습니다.</p>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

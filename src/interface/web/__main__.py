@@ -40,6 +40,7 @@ from src.application.use_cases.suggest_volume_keywords import (
     KeywordPillar,
     SuggestVolumeKeywordsUseCase,
 )
+from src.domain.entities.post import Post
 from src.domain.services.internal_link_service import InternalLinkService
 from src.domain.services.quota_manager import QuotaManager
 from src.domain.value_objects.post_status import PostStatus
@@ -64,6 +65,7 @@ from src.infrastructure.seo.naver_searchad import NaverSearchAdKeywordAdapter
 from src.interface.cli import _build_notification as build_notification
 from src.interface.web.app import KeywordIdea, create_app
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
+from src.interface.web.cache import RefreshingCache
 from src.interface.web.generation import (
     DEFAULT_N8N_CONTAINER,
     NAVER_WORKFLOW_NAME,
@@ -88,6 +90,11 @@ from src.interface.web.settings import DashboardSettings, SettingsError
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 LOCK_DIR = PROJECT_ROOT / ".pipeline_b.lock"  # run_pipeline_b.sh와 같은 락
 LOG_FILE = PROJECT_ROOT / "logs" / "dashboard-web.log"
+# 목록 화면의 시트 전체 읽기(0.8~1.2초)를 들고 있는 시간. 지나면 이전 목록을 주며 뒤에서 새로 읽고,
+# 10분이 넘으면 기다려 새로 읽는다. 대시보드에서 시트를 고치면 바로 비운다(after_write).
+# 상세 화면과 발행 판단은 캐시를 거치지 않는다(ListPostsUseCase.get)
+LIST_FRESH_SECONDS = 30
+LIST_MAX_STALE_SECONDS = 10 * 60
 HUB_LAUNCHD_LABEL = "com.blog-automation.dashboard-hub"
 
 logger = logging.getLogger(__name__)
@@ -340,6 +347,13 @@ def _load_settings() -> DashboardSettings | None:
         return None
 
 
+def _required(posts: list[Post] | None) -> list[Post]:
+    """기다림 없는 get()은 None을 주지 않는다 — 혹시 주면 빈 목록('0건')으로 숨기지 않고 오류로."""
+    if posts is None:
+        raise RuntimeError("목록을 읽지 못했습니다")
+    return posts
+
+
 def _build_app(
     platform: str, settings: DashboardSettings, throttle: LoginThrottle | None = None,
     hub_tab: str | None = None,
@@ -354,9 +368,15 @@ def _build_app(
         creds_path=config.google_creds, sheet_name=config.sheet_name,
         worksheet=profile.worksheet,
     )
+    listing = RefreshingCache(
+        repo.find_all, fresh_seconds=LIST_FRESH_SECONDS,
+        max_stale_seconds=LIST_MAX_STALE_SECONDS, name=f"{profile.name} 목록",
+    )
+    listing.warm()
     return create_app(
         authenticator=AdminAuthenticator(settings.admin_user, settings.admin_password_hash),
-        list_posts=ListPostsUseCase(repo),
+        list_posts=ListPostsUseCase(repo, snapshot=lambda: _required(listing.get())),
+        after_write=listing.invalidate,
         job_runner=PublishJobRunner(
             publish=_build_publisher(config, repo, profile),
             draft=_build_drafter(config, repo, profile) if profile.name == "naver" else None,

@@ -120,6 +120,10 @@ form.inline { display: inline; }
 .search { display: flex; gap: 8px; margin-bottom: 16px; }
 .search input { margin: 0; flex: 1; min-width: 0; }
 .search button { flex-shrink: 0; white-space: nowrap; }
+/* 목록 쪽 이동 — 터치 44px(#7) */
+.pager { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-top: 12px; }
+.pager a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--grid); }
+.pager a:hover { text-decoration: none; border-color: var(--ink); }
 
 /* 목록: 스프레드시트 격자 */
 .card:has(> .table-wrap) { padding: 0; }

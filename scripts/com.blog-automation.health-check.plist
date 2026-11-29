@@ -6,6 +6,11 @@
      제거: launchctl unload 후 plist 삭제. 일일 요약 옵션(daily-summary)을 빼면 이상이 있을 때만 알린다. -->
 <plist version="1.0">
 <dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
 	<key>Label</key>
 	<string>com.blog-automation.health-check</string>
 	<key>ProgramArguments</key>

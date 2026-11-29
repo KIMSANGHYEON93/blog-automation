@@ -37,6 +37,12 @@ DEFAULT_KEEP = 7
 SUBPROCESS_TIMEOUT = 300
 CONTAINER_CHECK_TRIES = 3  # 메모리 스래싱 중 docker inspect 일시 실패 방지(2026-11-26)
 CONTAINER_CHECK_DELAY = 10  # 재시도 사이 대기(초)
+# launchd 기본 PATH(/usr/bin:/bin:/usr/sbin:/sbin)에는 docker 가 없어 후보 경로를 직접 본다
+DOCKER_CANDIDATES = (
+    "/usr/local/bin/docker",
+    "/opt/homebrew/bin/docker",
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+)
 
 logger = logging.getLogger("backup")
 
@@ -95,10 +101,43 @@ def write_sheet_snapshot(target: Path, tabs: dict) -> dict:
 
 # --- 외부 호출 --------------------------------------------------------------------------------
 
+class DockerNotFoundError(RuntimeError):
+    """docker 실행 파일을 찾지 못함 — 컨테이너 상태와 무관해 재시도·'미실행' 안내를 안 한다."""
+
+
+DOCKER_NOT_FOUND_MESSAGE = (
+    "docker 실행 파일을 찾을 수 없음(PATH) — launchd plist 의 EnvironmentVariables PATH 에 "
+    "/usr/local/bin 이 있는지 확인"
+)
+
+
+def _is_executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def find_docker() -> str | None:
+    """PATH → 고정 후보 순으로 docker 를 찾는다. launchd 의 기본 PATH 에는 docker 가 없다."""
+    found = shutil.which("docker")
+    if found:
+        return found
+    return next((c for c in DOCKER_CANDIDATES if _is_executable(c)), None)
+
+
 def _run(cmd: list) -> str:
-    return subprocess.run(
-        cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT, check=True
-    ).stdout
+    is_docker = bool(cmd) and cmd[0] == "docker"
+    if is_docker:
+        docker = find_docker()
+        if docker is None:
+            raise DockerNotFoundError(DOCKER_NOT_FOUND_MESSAGE)
+        cmd = [docker, *cmd[1:]]
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT, check=True
+        ).stdout
+    except FileNotFoundError as e:
+        if is_docker:
+            raise DockerNotFoundError(DOCKER_NOT_FOUND_MESSAGE) from e
+        raise
 
 
 def container_running() -> bool:
@@ -141,9 +180,11 @@ def backup_n8n(stamp: str, keep: int, dry_run: bool) -> str:
                     tar.add(Path(tmp) / name, arcname=name)
             archive.chmod(0o600)
     finally:
-        subprocess.run(
-            ["docker", "exec", N8N_CONTAINER, "rm", "-rf", work], capture_output=True, timeout=60
-        )
+        docker = find_docker()
+        if docker:  # 못 찾았으면 위에서 이미 DockerNotFoundError 로 실패했다
+            subprocess.run(
+                [docker, "exec", N8N_CONTAINER, "rm", "-rf", work], capture_output=True, timeout=60
+            )
     removed = prune(out_dir, "n8n_", keep)
     return f"n8n: {archive.name} (워크플로 {count}개, 오래된 {len(removed)}개 삭제)"
 

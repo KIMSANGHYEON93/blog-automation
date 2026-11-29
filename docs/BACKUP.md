@@ -77,8 +77,19 @@ launchctl load ~/Library/LaunchAgents/com.blog-automation.backup.plist
 **롤백**: `launchctl unload ~/Library/LaunchAgents/com.blog-automation.backup.plist && rm ~/Library/LaunchAgents/com.blog-automation.backup.plist`
 (이미 만든 `backups/`는 그대로 남는다).
 
+### launchd 에서 docker 를 찾는 방법 (2026-11-26~29 n8n 백업 4일 연속 실패의 원인)
+
+launchd 사용자 에이전트의 기본 PATH 는 `/usr/bin:/bin:/usr/sbin:/sbin` 이라 `/usr/local/bin/docker`(Docker.app 심볼릭 링크)가 안 보인다.
+셸에서 손으로 돌리면 되는데 launchd 에서만 `FileNotFoundError` 가 나고, 예전 코드는 이를 "컨테이너가 실행 중이 아님"으로 잘못 알려 진단이 늦어졌다. 두 겹으로 막는다.
+
+1. **plist**: 템플릿과 설치본에 `EnvironmentVariables` → `PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin` 을 넣었다(2026-11-29).
+2. **코드**: `find_docker()` 가 `shutil.which` → `/usr/local/bin/docker` → `/opt/homebrew/bin/docker` → `/Applications/Docker.app/Contents/Resources/bin/docker` 순으로 찾는다.
+   어디에도 없으면 재시도 없이 "docker 실행 파일을 찾을 수 없음(PATH)"으로 실패한다(컨테이너 미실행과 다른 메시지).
+
+launchd 환경 재현(실행 없이 확인): `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin .venv/bin/python scripts/backup.py --only n8n --dry-run`.
+
 ## 알려진 한계
 
 - 같은 맥의 디스크에만 있다 — 디스크가 죽으면 백업도 같이 잃는다(원격 백업은 다음 라운드). 디스크 여유가 적으니(2026-11-25 기준 15GB) 7개 보관(약 50MB)은 괜찮지만 주기적으로 확인한다.
-- 백업이 실패해도 알림은 아직 없다(`logs/backup.err`·종료 코드 1만 남는다). 헬스 체크에 "최근 백업 시각" 점검을 추가하는 것이 후속 후보.
+- 백업이 실패하면 `logs/backup.err`·종료 코드 1이 남고, 헬스 체크가 launchd 종료 코드와 "최근 백업 시각(26시간 초과)"로 알린다(`docs/HEALTH_CHECK.md`).
 - 맥이 03:30에 잠들어 있으면 깨어난 직후에 실행된다.

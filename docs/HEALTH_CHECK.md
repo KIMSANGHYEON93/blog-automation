@@ -54,7 +54,7 @@ n8n 실행 이력은 컨테이너 안에서 `docker exec … node`로 `execution
 
 ## launchd 등록 (사용자 승인 후)
 
-저장소의 `scripts/com.blog-automation.health-check.plist`는 **템플릿일 뿐 아직 설치되지 않았다.**
+저장소의 `scripts/com.blog-automation.health-check.plist`는 템플릿이고, **2026-11-25에 설치했다**(아래는 재설치·이전할 때의 절차).
 매일 09:30에 `--daily-summary`로 실행한다. 09:00 발행이 보통 15분 안에 끝나므로 09:30이면 당일 결과를 볼 수 있다.
 
 ```bash
@@ -69,10 +69,16 @@ launchctl start com.blog-automation.health-check     # 즉시 1회 시험(실제
 **롤백**: `launchctl unload ~/Library/LaunchAgents/com.blog-automation.health-check.plist && rm ~/Library/LaunchAgents/com.blog-automation.health-check.plist`.
 다른 plist·`run_*.sh`·`.env`는 건드리지 않으므로 이것만으로 원상복구된다.
 
+**PATH**: plist 에 `EnvironmentVariables` → `PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin` 이 있다(2026-11-29).
+launchd 기본 PATH 에는 docker 가 없어서, 이게 없으면 매일 "n8n: Docker에 접근할 수 없음" 거짓 경보가 나고 n8n 01:00 점검이 동작하지 못한다.
+코드도 `shutil.which` → `/usr/local/bin`·`/opt/homebrew/bin`·`/Applications/Docker.app/Contents/Resources/bin` 순으로 docker 를 찾고,
+못 찾으면 "docker 실행 파일을 찾을 수 없음(PATH)"으로 컨테이너 문제와 구분해 알린다(재시도 없음).
+launchd 환경 재현: `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin .venv/bin/python scripts/health_check.py --dry-run`.
+
 ## 알려진 한계
 
 - 깨우기 점검은 예약의 존재만 본다. 예약이 있어도 배터리 방전·전원 차단이면 깨어나지 못하므로 전원 점검과 함께 본다. pmset 시각은 맥의 로컬 시각(KST)으로 비교한다.
-- 백업 점검은 산출물의 시각만 본다. 내용 검증은 `docs/BACKUP.md`의 복구 시험으로 한다. launchd `backup`의 종료 코드 이상과 같은 원인으로 중복 알림이 올 수 있다.
+- 백업 점검은 산출물의 시각만 본다(이름의 날짜가 잘못된 파일은 무시). 내용 검증은 `docs/BACKUP.md`의 복구 시험으로 한다. launchd `backup`의 종료 코드 이상과 같은 원인으로 중복 알림이 올 수 있다.
 - 맥이 09:30에 잠들어 있으면 깨어난 직후에 실행된다. 맥이 아예 꺼져 있으면 알림도 없다(`--daily-summary`를 켜 두면 "오늘 요약이 안 왔다"가 신호가 된다 — 외부 데드맨 감시는 범위 밖).
 - 같은 이상이 이어지면 매일 같은 알림이 온다(중복 억제 없음).
 - 발행 건수는 Sheets가 아니라 당일 발행 로그를 센다. 대시보드 수동 발행은 이 로그에 없다.

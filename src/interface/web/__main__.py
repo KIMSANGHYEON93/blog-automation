@@ -234,13 +234,24 @@ def _generation_snapshot(repo: GoogleSheetsPostRepository) -> tuple[int, set[str
 def _build_reviser(  # type: ignore[no-untyped-def]
     config: Config, repo: GoogleSheetsPostRepository, profile: PlatformProfile,
 ):
-    """수정 발행: 대시보드에서 고친 발행 글을 같은 주소에서 고쳐 쓴다(네이버)."""
+    """수정 발행: 대시보드에서 고친 발행 글을 같은 주소에서 고쳐 쓴다(두 블로그).
+
+    잠금은 자동 수정(launchd --revise 10:00, run_pipeline_b.sh)과 같은 .pipeline_b.lock.
+    티스토리는 자동 수정(RevisePostsUseCase)처럼 카테고리 해석용 프로필을 쓰고, 관련 글·내부
+    링크를 다시 붙인다 — 빼면 수정 발행한 글에서 내부 링크가 사라진다.
+    """
+    tistory = profile.name == "tistory"
+    site_profile = _load_site_profile(config) if tistory else None
+    enricher = InternalLinkEnricher(InternalLinkService()) if tistory else None
 
     def revise(row_index: int) -> ManualPublishResult:
         use_case = ReviseSelectedPostUseCase(
             repo=repo,
-            browser=make_browser(profile, config, PROJECT_ROOT, build_notification(), None),
+            browser=make_browser(
+                profile, config, PROJECT_ROOT, build_notification(), site_profile,
+            ),
             lock=DirectoryPipelineLock(LOCK_DIR),
+            enricher=enricher,
         )
         logger.info(f"[{profile.name}] 수정 발행 시작: row={row_index}")
         result = use_case.execute(row_index)
@@ -392,7 +403,7 @@ def _build_app(
         job_runner=PublishJobRunner(
             publish=_build_publisher(config, repo, profile),
             draft=_build_drafter(config, repo, profile) if profile.name == "naver" else None,
-            revise=_build_reviser(config, repo, profile) if profile.name == "naver" else None,
+            revise=_build_reviser(config, repo, profile),
             login=(
                 build_relogin(config, PROJECT_ROOT, DirectoryPipelineLock(LOCK_DIR))
                 if profile.name == "naver"

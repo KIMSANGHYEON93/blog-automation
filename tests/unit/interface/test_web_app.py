@@ -1224,7 +1224,9 @@ class TestKeywordLoading:
 
         class SlowDesk(_FakeDesk):
             def suggest(self):
-                gate.wait(5)
+                # 상한을 넉넉히 둔다 — 부하가 크면 로그인(비밀번호 해시)만으로 몇 초가 지나
+                # 게이트가 먼저 풀려 버린다. 테스트는 finally의 gate.set()으로 바로 푼다.
+                gate.wait(60)
                 return super().suggest()
 
         client = self._client(SlowDesk())

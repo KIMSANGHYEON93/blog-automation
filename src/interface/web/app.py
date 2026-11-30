@@ -37,10 +37,12 @@ from src.interface.web.auth import AdminAuthenticator, LoginThrottle
 from src.interface.web.cache import RefreshingCache
 from src.interface.web.experience import register_experience_route
 from src.interface.web.jobs import JobState, PublishJobRunner
+from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, PasswordChanger
 
 logger = logging.getLogger(__name__)
 
 PUBLIC_ENDPOINTS = frozenset({"login", "static", "favicon"})
+PASSWORD_FIELDS = ("current_password", "new_password", "confirm_password")
 SAFE_URL_SCHEMES = frozenset({"http", "https"})
 JOB_REFRESH_SECONDS = 3
 # .pipeline_b.lock을 잡는 launchd 실행 시각(run_pipeline_b.sh). 그 직전에 수동 발행이 락을 쥐고
@@ -122,7 +124,7 @@ KEYWORD_MAX_STALE_SECONDS = 24 * 60 * 60
 KEYWORD_WAIT_SECONDS = 0.8  # 이 안에 못 받으면 화면부터 주고 meta refresh로 다시 연다
 KEYWORD_REFRESH_SECONDS = 2
 # 시트를 고치는 POST가 아닌 것 — 성공해도 목록 캐시를 비우지 않는다
-NON_WRITE_ENDPOINTS = frozenset({"login", "logout"})
+NON_WRITE_ENDPOINTS = frozenset({"login", "logout", "change_password"})
 # 잠깐 지나가는 진행 상태 — 대시보드 표·상태 칸에서 숨긴다
 IN_PROGRESS = frozenset({PostStatus.GENERATING, PostStatus.PUBLISHING, PostStatus.REVISING})
 
@@ -156,9 +158,13 @@ def create_app(
     photo_store: Callable[[bytes], str | None] | None = None,
     doc_capture: Callable[[list[str]], list[tuple[str, str]]] | None = None,
     after_write: Callable[[], None] | None = None,  # 시트를 고친 POST 뒤 — 목록 캐시 비우기
+    password_changer: PasswordChanger | None = None,  # 있으면 '비밀번호 변경' 화면(#35)
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
+    if password_changer is not None and password_changer.authenticator is not authenticator:
+        # 다른 인증기를 쓰면 바꾼 뒤에도 이 앱은 옛 비밀번호로 로그인된다
+        raise ValueError("password_changer는 이 앱과 같은 인증기를 써야 합니다")
     if hub_tab is not None and hub_tab not in {key for key, _, _ in HUB_TABS}:
         raise ValueError(f"알 수 없는 탭: {hub_tab}")
     app = Flask(__name__)
@@ -187,6 +193,8 @@ def create_app(
     app.jinja_env.globals["hub_tabs"] = HUB_TABS if hub_tab else ()
     app.jinja_env.globals["hub_tab"] = hub_tab
     _register_auth_routes(app, authenticator, login_throttle)
+    if password_changer is not None:
+        _register_password_route(app, password_changer, login_throttle)
     _register_dashboard_routes(app, list_posts, job_runner, clock)
     if edit_post is not None:
         _register_edit_routes(app, edit_post)
@@ -245,6 +253,7 @@ def _register_guards(
     app.jinja_env.globals["keywords_enabled"] = False
     app.jinja_env.globals["generate_enabled"] = False
     app.jinja_env.globals["login_enabled"] = False
+    app.jinja_env.globals["password_change_enabled"] = False
     app.jinja_env.globals["job_labels"] = JOB_LABELS
     app.jinja_env.filters["safe_url"] = safe_url
 
@@ -325,6 +334,61 @@ def _register_auth_routes(
     @app.post("/logout")
     def logout():  # type: ignore[no-untyped-def]
         session.clear()
+        return redirect(url_for("login"))
+
+
+def _new_password_problem(current: str, new: str, confirm: str) -> str | None:
+    if not hmac.compare_digest(new.encode(), confirm.encode()):
+        return "새 비밀번호 확인이 일치하지 않습니다."
+    if len(new) < MIN_PASSWORD_LENGTH:
+        return f"새 비밀번호는 {MIN_PASSWORD_LENGTH}자 이상이어야 합니다."
+    if hmac.compare_digest(new.encode(), current.encode()):
+        return "새 비밀번호는 현재 비밀번호와 달라야 합니다."
+    return None
+
+
+def _register_password_route(
+    app: Flask, changer: PasswordChanger, throttle: LoginThrottle,
+) -> None:
+    """로그인한 관리자의 비밀번호 변경. 입력값은 화면·로그·예외 어디에도 다시 내보내지 않는다.
+
+    성공하면 세션 시크릿이 바뀌어 모든 로그인이 끊긴다 — 바꾼 본인도 새 비밀번호로 다시 로그인한다.
+    본인 세션만 새 시크릿으로 이어 주지 않는 까닭: 새 비밀번호를 한 번 직접 써 봐야 잘못 입력한 채
+    저장된 경우를 다른 기기에서 막히기 전에 바로 알 수 있고, CLI 초기화와 동작이 같아진다.
+    """
+    changer.attach(app)
+    app.jinja_env.globals["password_change_enabled"] = True
+    template = "change_password.html"
+
+    def refuse(message: str, status: int):  # type: ignore[no-untyped-def]
+        return render_template(template, error=message, min_length=MIN_PASSWORD_LENGTH), status
+
+    @app.route("/account/password", methods=["GET", "POST"])
+    def change_password():  # type: ignore[no-untyped-def]
+        if request.method == "GET":
+            return render_template(template, min_length=MIN_PASSWORD_LENGTH)
+        client = request.remote_addr or "unknown"
+        if throttle.is_blocked(client):
+            logger.warning(f"대시보드 비밀번호 변경 차단(시도 초과): {client}")
+            return refuse("시도가 너무 많습니다. 잠시 후 다시 시도하세요.", 429)
+        current, new, confirm = (request.form.get(name, "") for name in PASSWORD_FIELDS)
+        if not changer.authenticator.verify(str(session.get("admin", "")), current):
+            throttle.record_failure(client)  # 로그인 실패와 같은 제한에 합산 — 무차별 대입 방지
+            logger.warning(f"대시보드 비밀번호 변경 실패(현재 비밀번호 불일치): {client}")
+            return refuse("현재 비밀번호가 올바르지 않습니다.", 401)
+        problem = _new_password_problem(current, new, confirm)
+        if problem:
+            return refuse(problem, 400)
+        try:
+            changer.change(new)
+        except (OSError, UnicodeError) as e:  # 쓰기 실패·.env가 UTF-8이 아님
+            # 예외 문구에는 경로만 있지만 형식만 남긴다 — 저장 실패면 비밀번호·세션은 그대로다
+            logger.error(f"대시보드 비밀번호 변경 저장 실패: {type(e).__name__}")
+            return refuse(".env에 저장하지 못했습니다. 비밀번호는 바뀌지 않았습니다.", 500)
+        throttle.reset(client)
+        logger.info(f"대시보드 관리자 비밀번호 변경: {client} — 모든 로그인 종료")
+        session.clear()
+        flash("비밀번호를 바꿨습니다. 새 비밀번호로 다시 로그인하세요.", "success")
         return redirect(url_for("login"))
 
 

@@ -30,6 +30,12 @@ class AdminAuthenticator:
             password_ok = False
         return name_ok and password_ok
 
+    def replace_hash(self, password_hash: str) -> None:
+        """웹 비밀번호 변경 뒤 새 해시로 바꾼다 — 같은 인증기를 쓰는 앱 모두에 바로 적용된다."""
+        if not password_hash:
+            raise ValueError("비밀번호 해시가 필요합니다")
+        self._password_hash = password_hash
+
 
 class LoginThrottle:
     """window_seconds 동안 max_attempts번 실패한 IP는 차단."""

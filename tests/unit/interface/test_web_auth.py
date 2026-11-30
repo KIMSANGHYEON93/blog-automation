@@ -67,3 +67,19 @@ def test_화면_CSP는_미리보기용_data_이미지만_더_허용한다():
     from src.interface.web.app import SECURITY_HEADERS
     csp = SECURITY_HEADERS["Content-Security-Policy"]
     assert "img-src 'self' data:" in csp and "script-src 'none'" in csp
+
+
+def test_해시를_바꾸면_새_비밀번호만_통과한다():
+    auth = _auth()
+    auth.replace_hash(generate_password_hash("brand-new-pass-1"))
+    assert auth.verify("admin", "brand-new-pass-1") is True
+    assert auth.verify("admin", "s3cret-pass") is False
+
+
+def test_빈_해시로는_바꾸지_않는다():
+    import pytest
+
+    auth = _auth()
+    with pytest.raises(ValueError):
+        auth.replace_hash("")
+    assert auth.verify("admin", "s3cret-pass") is True

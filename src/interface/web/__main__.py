@@ -74,7 +74,11 @@ from src.interface.web.generation import (
 )
 from src.interface.web.hub import build_hub
 from src.interface.web.jobs import PublishJobRunner
-from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, reset_admin_password
+from src.interface.web.password_reset import (
+    MIN_PASSWORD_LENGTH,
+    PasswordChanger,
+    reset_admin_password,
+)
 from src.interface.web.platform import (
     PlatformProfile,
     build_kakao_relogin,
@@ -354,9 +358,16 @@ def _required(posts: list[Post] | None) -> list[Post]:
     return posts
 
 
+def _password_changer(settings: DashboardSettings) -> PasswordChanger:
+    """인증기와 비밀번호 변경기를 함께 만든다 — 허브의 두 앱이 이 한 쌍을 같이 써야
+    한쪽에서 바꾼 비밀번호·세션 시크릿이 다른 쪽에도 재시작 없이 바로 적용된다."""
+    authenticator = AdminAuthenticator(settings.admin_user, settings.admin_password_hash)
+    return PasswordChanger(PROJECT_ROOT / ".env", authenticator)
+
+
 def _build_app(
-    platform: str, settings: DashboardSettings, throttle: LoginThrottle | None = None,
-    hub_tab: str | None = None,
+    platform: str, settings: DashboardSettings, changer: PasswordChanger,
+    throttle: LoginThrottle | None = None, hub_tab: str | None = None,
 ) -> Flask:
     config = Config.from_env()
     profile = resolve_platform(platform, config)
@@ -374,7 +385,8 @@ def _build_app(
     )
     listing.warm()
     return create_app(
-        authenticator=AdminAuthenticator(settings.admin_user, settings.admin_password_hash),
+        authenticator=changer.authenticator,
+        password_changer=changer,
         list_posts=ListPostsUseCase(repo, snapshot=lambda: _required(listing.get())),
         after_write=listing.invalidate,
         job_runner=PublishJobRunner(
@@ -430,7 +442,7 @@ def _serve(platform: str) -> int:
     settings = _load_settings()
     if settings is None:
         return 2
-    app = _build_app(platform, settings)
+    app = _build_app(platform, settings, _password_changer(settings))
     logger.info(f"대시보드 시작: http://{settings.host}:{settings.port}")
     app.run(host=settings.host, port=settings.port, debug=False, threaded=True, use_reloader=False)
     return 0
@@ -441,8 +453,10 @@ def _serve_hub() -> int:
     if settings is None:
         return 2
     throttle = LoginThrottle()  # 두 앱 합산 — 따로 두면 실패 허용 횟수가 두 배가 된다
+    changer = _password_changer(settings)  # 두 앱이 함께 — 한쪽에서 바꾸면 양쪽에 바로 반영
     hub = build_hub({
-        name: _build_app(name, settings, throttle, hub_tab=name) for name in ("naver", "tistory")
+        name: _build_app(name, settings, changer, throttle, hub_tab=name)
+        for name in ("naver", "tistory")
     })
     logger.info(f"통합 대시보드 시작: http://{settings.host}:{settings.port}/")
     run_simple(settings.host, settings.port, hub, threaded=True, use_reloader=False)

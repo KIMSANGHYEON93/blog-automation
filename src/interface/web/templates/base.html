@@ -20,6 +20,7 @@
     <nav>
       {% if keywords_enabled %}<a href="{{ url_for('keywords') }}">키워드</a>{% endif %}
       <span class="who">{{ session['admin'] }}</span>
+      {% if password_change_enabled %}<a href="{{ url_for('change_password') }}">비밀번호 변경</a>{% endif %}
       <form method="post" action="{{ url_for('logout') }}" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="link">로그아웃</button>

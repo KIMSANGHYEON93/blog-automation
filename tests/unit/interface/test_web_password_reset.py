@@ -52,3 +52,12 @@ def test_짧은_비밀번호는_거부하고_파일을_건드리지_않는다(tm
     with pytest.raises(ValueError):
         reset_admin_password(env, "short")
     assert env.read_text() == ENV
+
+
+def test_초기화는_파일에_쓴_해시와_시크릿을_돌려준다(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text(ENV)
+    result = reset_admin_password(env, "new-password-1234")
+    values = _read_env(env)
+    assert values["DASHBOARD_ADMIN_PASSWORD_HASH"] == result.password_hash
+    assert values["DASHBOARD_SECRET_KEY"] == result.secret_key

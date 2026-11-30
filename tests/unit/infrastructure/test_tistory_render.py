@@ -6,7 +6,13 @@ from pathlib import Path
 from src.domain.entities.post import Post
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
-from src.infrastructure.browser.html_transformer import append_faq_schema, append_naver_cta
+from src.infrastructure.browser.html_transformer import (
+    MOBILE_SYSTEM_FONT_STYLE,
+    append_faq_schema,
+    append_naver_cta,
+    prepend_mobile_font_style,
+)
+from src.infrastructure.browser.naver.content import build_naver_html
 from src.infrastructure.browser.tistory_render import render_tistory_html
 
 GOLDEN = Path(__file__).resolve().parents[2] / "fixtures" / "tistory_render_golden.html"
@@ -114,3 +120,37 @@ def test_미리보기는_직접_올린_사진을_그대로_보여준다(tmp_path
     html = render_tistory_html(_post_with_photo(), "kimsanghyeon")
     # 미리보기 CSP는 sandbox라 쿠키가 안 실린다 — 주소 대신 본문에 직접 넣는다
     assert 'src="data:image/jpeg;base64,/9hqcGVn"' in html and "발행할 때" not in html
+
+
+# --- #33 모바일 시스템 글꼴 <style> ---------------------------------------------------
+
+
+def test_티스토리_본문은_head_다음_첫머리에_글꼴_style_한_블록을_가진다():
+    html = render_tistory_html(sample_post(), "kimsanghyeon", CTA_URL)
+    after_head = html.split("</head>", 1)[1]
+    assert after_head.startswith(MOBILE_SYSTEM_FONT_STYLE + '<p class="post-summary"')
+    assert html.count("<style>") == 1
+
+
+def test_글꼴_style은_시스템_글꼴만_있고_광고_자리_예약은_없다():
+    assert "Apple SD Gothic Neo" in MOBILE_SYSTEM_FONT_STYLE
+    assert "revenue_unit_wrap" not in MOBILE_SYSTEM_FONT_STYLE
+    assert "min-height" not in MOBILE_SYSTEM_FONT_STYLE
+
+
+def test_글꼴_style은_두_번_넣지_않는다():
+    once = prepend_mobile_font_style("<p>본문</p>")
+    assert once == MOBILE_SYSTEM_FONT_STYLE + "<p>본문</p>"
+    assert prepend_mobile_font_style(once) == once
+
+
+def test_head가_없으면_맨_앞에_head가_있으면_그_뒤에_넣는다():
+    assert prepend_mobile_font_style("<head><link/></head><p>x</p>") == (
+        "<head><link/></head>" + MOBILE_SYSTEM_FONT_STYLE + "<p>x</p>"
+    )
+    assert prepend_mobile_font_style("") == ""
+
+
+def test_네이버_본문에는_글꼴_style을_넣지_않는다():
+    html = build_naver_html(BODY)
+    assert MOBILE_SYSTEM_FONT_STYLE not in html and "<style" not in html

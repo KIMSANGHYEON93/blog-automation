@@ -167,3 +167,31 @@ def append_naver_cta(html_text: str, url: str) -> str:
         f'<a href="{escape(url)}" target="_blank" rel="noopener" style="{_CTA_BUTTON_STYLE}">'
         f"네이버 블로그 이웃 추가</a></div>"
     )
+
+
+# 티스토리 모바일(/m/) 기본 CSS는 Pretendard(약 2MB)를 font-display 없이 불러
+# 본문 텍스트가 LCP인 글의 모바일 LCP를 늦춘다. 본문 첫머리 <style>로 시스템 글꼴을 쓰게 한다.
+# #31 비공개 글에서 티스토리가 이 블록을 바이트 그대로 남기고, 모바일 LCP가 줄어든 것을 확인했다.
+# 선택자는 모바일 템플릿용이라 데스크톱에는 효과가 없다. 광고 자리 예약 규칙은 넣지 않는다(보류).
+MOBILE_SYSTEM_FONT_STYLE = (
+    "<style>.tit_blogview,.blogview_content p,.blogview_content li,"
+    ".blogview_content h2,.blogview_content h3,.blogview_content h4,"
+    ".blogview_content td,.blogview_content th,.blogview_content blockquote"
+    '{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",'
+    '"Malgun Gothic",sans-serif!important}</style>'
+)
+_LEADING_HEAD = re.compile(r"\s*<head\b[^>]*>.*?</head>", re.IGNORECASE | re.DOTALL)
+
+
+def prepend_mobile_font_style(html_text: str) -> str:
+    """본문 맨 앞에 모바일 시스템 글꼴 <style>을 한 번만 넣는다(티스토리 전용).
+
+    앞에 <head>(최적화 단계의 preload 힌트)가 있으면 그 뒤, 첫 본문 블록 앞에 둔다.
+    티스토리는 <head>의 preconnect·preload·viewport도 본문에 남기므로, 저장된 본문은
+    <head>(preload 힌트) 뒤 이 <style>로 시작한다.
+    """
+    if not html_text or MOBILE_SYSTEM_FONT_STYLE in html_text:
+        return html_text
+    head = _LEADING_HEAD.match(html_text)
+    pos = head.end() if head else 0
+    return html_text[:pos] + MOBILE_SYSTEM_FONT_STYLE + html_text[pos:]

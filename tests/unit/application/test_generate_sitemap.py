@@ -94,3 +94,48 @@ class TestGenerateSitemapUseCase:
 
         assert result.success is False
         assert "XML 생성 실패" in result.error
+
+
+class TestAllPublished:
+    """#42 — 발행완료가 500건을 넘어도 전부 넣는다(예전엔 위쪽 500건에서 잘렸다)."""
+
+    def test_발행완료_501건_이상이면_가장_새_글까지_모두_들어간다(self):
+        posts = [_published_post(row=i + 2, url=f"https://example.tistory.com/{i + 1}")
+                 for i in range(620)]
+        posts[-1].published_at = datetime(2026, 11, 30)  # 시트 맨 아래 = 가장 새 글
+        sitemap = _StubSitemap()
+
+        result = GenerateSitemapUseCase(InMemoryPostRepository(posts), sitemap).execute()
+
+        assert result.entry_count == 620
+        assert sitemap.last_entries[-1].url == "https://example.tistory.com/620"
+        assert sitemap.last_entries[-1].lastmod == "2026-11-30"
+
+    def test_발행완료가_아닌_글은_빠진다(self):
+        posts = [_published_post(row=i + 2, url=f"https://example.tistory.com/{i + 1}")
+                 for i in range(510)]
+        for status in (PostStatus.PENDING, PostStatus.FAILED, PostStatus.REVISION_PENDING,
+                       PostStatus.HOLD):
+            other = _published_post(row=len(posts) + 2,
+                                    url=f"https://example.tistory.com/{status.name}")
+            other.status = status
+            posts.append(other)
+        sitemap = _StubSitemap()
+
+        result = GenerateSitemapUseCase(InMemoryPostRepository(posts), sitemap).execute()
+
+        assert result.entry_count == 510
+        assert {e.url for e in sitemap.last_entries} == {
+            f"https://example.tistory.com/{i + 1}" for i in range(510)
+        }
+
+    def test_시트_순서를_그대로_지킨다(self):
+        posts = [_published_post(row=r, url=f"https://example.tistory.com/{r}") for r in (2, 3, 4)]
+        sitemap = _StubSitemap()
+
+        GenerateSitemapUseCase(InMemoryPostRepository(posts), sitemap).execute()
+
+        assert [e.url for e in sitemap.last_entries] == [
+            "https://example.tistory.com/2", "https://example.tistory.com/3",
+            "https://example.tistory.com/4",
+        ]

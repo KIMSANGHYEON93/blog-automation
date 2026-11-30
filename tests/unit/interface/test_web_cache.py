@@ -198,3 +198,25 @@ def test_계속_무효화되면_None이_아니라_오류를_올린다():
     holder.append(cache)
     with pytest.raises(RuntimeError, match="무효화"):
         cache.get()
+
+
+def test_warm이_성공하면_INFO_한_줄을_남긴다(caplog):
+    caplog.set_level("INFO", logger="src.interface.web.cache")
+    cache = RefreshingCache(lambda: [1, 2, 3], fresh_seconds=30, max_stale_seconds=600,
+                            start=lambda fn: fn(), name="tistory 목록")
+    cache.warm()
+    infos = [r for r in caplog.records if r.levelname == "INFO"]
+    assert len(infos) == 1
+    assert "tistory 목록" in infos[0].getMessage() and "3건" in infos[0].getMessage()
+    cache.invalidate()  # 미리 읽기가 아닌 읽기는 남기지 않는다(30초마다 쌓이지 않게)
+    cache.get()
+    assert len([r for r in caplog.records if r.levelname == "INFO"]) == 1
+
+
+def test_warm이_실패하면_INFO는_없고_마스킹된_경고만(caplog):
+    caplog.set_level("INFO", logger="src.interface.web.cache")
+    loader = Loader()
+    loader.fail = True
+    _cache(loader).warm()
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "AIzaFAKE_secret_value" not in caplog.text

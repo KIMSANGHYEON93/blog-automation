@@ -31,6 +31,7 @@ from src.application.use_cases.edit_post import EditPostUseCase, PostNotEditable
 from src.application.use_cases.list_posts import PostPage, PostQuery, PostSummary
 from src.application.use_cases.register_keyword import DuplicateKeywordError
 from src.domain.exceptions import InvalidStatusTransitionError
+from src.domain.services.secret_masking import mask_secrets
 from src.domain.value_objects.post_status import PostStatus
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
 from src.interface.web.cache import RefreshingCache
@@ -65,6 +66,27 @@ PREVIEW_CSP = (
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+
+
+class SecretMaskingFilter(logging.Filter):
+    """로그 문구와 트레이스백에서 API 키·토큰을 가린다(#29).
+
+    Flask는 처리 못 한 예외(500)를 app.logger로 트레이스백째 남기는데, 시트·API 예외 문자열에는
+    요청 URL이 통째로 들어 있다(key=… 등). 트레이스백을 여기서 문자열로 만들어 가린 뒤 넘긴다.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+            record.exc_info = None  # 핸들러가 원문으로 다시 만들지 않게
+        if record.exc_text:
+            record.exc_text = mask_secrets(record.exc_text)
+        try:
+            message = record.getMessage()
+        except Exception:  # 형식이 틀린 호출('%d', 'x') — 필터가 요청을 깨면 안 된다. 원문을 쓴다
+            message = f"{record.msg} {record.args!r}" if record.args else str(record.msg)
+        record.msg, record.args = mask_secrets(message), ()
+        return True
 
 
 class PostReader(Protocol):
@@ -140,6 +162,9 @@ def create_app(
     if hub_tab is not None and hub_tab not in {key for key, _, _ in HUB_TABS}:
         raise ValueError(f"알 수 없는 탭: {hub_tab}")
     app = Flask(__name__)
+    # app.logger는 이 모듈의 logger와 같은 이름(src.interface.web.app) — 둘 다 가려진다
+    if not any(isinstance(f, SecretMaskingFilter) for f in app.logger.filters):
+        app.logger.addFilter(SecretMaskingFilter())
     app.config.update(
         SECRET_KEY=secret_key,
         SESSION_COOKIE_HTTPONLY=True,

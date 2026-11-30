@@ -94,3 +94,35 @@ def test_점검_경고는_오류_열에_남긴다():
     result, post, _, _ = _run(_post(), browser=Warned())
     assert post.status == PostStatus.PUBLISHED
     assert "태그 1개" in post.error_message and "태그 1개" in result.message
+
+
+# --- #39 티스토리: 자동 수정(--revise)과 같이 내부 링크·관련 글을 다시 붙인다 ---------------
+
+def _with_published(post: Post) -> list[Post]:
+    hub = Post(
+        row_index=2, keyword="RAG란", status=PostStatus.PUBLISHED,
+        content=PostContent(title="RAG란?", body_markdown="본문" * 2000, tags="RAG"),
+        published_url="https://kimsanghyeon.tistory.com/100", quality_score=90,
+    )
+    return [hub, post]
+
+
+def test_enricher가_있으면_로그인_뒤_내부_링크_매핑을_붙여_수정한다():
+    from src.application.services.internal_link_enricher import InternalLinkEnricher
+    from src.domain.services.internal_link_service import InternalLinkService
+
+    repo = InMemoryPostRepository(_with_published(_post()))
+    browser = MockBrowserAdapter(update_url=URL)
+    ReviseSelectedPostUseCase(
+        repo, browser, FakeLock(), enricher=InternalLinkEnricher(InternalLinkService()),
+    ).execute(4)
+    updated = browser.updated_posts[0]
+    assert updated.internal_link_map == {"RAG란": "https://kimsanghyeon.tistory.com/100"}
+
+
+def test_enricher가_없으면_내부_링크를_건드리지_않는다():
+    # 네이버 탭 — 지금까지와 같다
+    repo = InMemoryPostRepository(_with_published(_post()))
+    browser = MockBrowserAdapter(update_url=URL)
+    ReviseSelectedPostUseCase(repo, browser, FakeLock()).execute(4)
+    assert browser.updated_posts[0].internal_link_map is None

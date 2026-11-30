@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 
+from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.publish_selected_post import (
     LOGIN_FAILED,
     ManualPublishOutcome,
@@ -21,10 +22,16 @@ logger = logging.getLogger(__name__)
 
 
 class ReviseSelectedPostUseCase:
-    def __init__(self, repo: PostRepository, browser: BrowserPort, lock: PipelineLockPort):
+    def __init__(
+        self, repo: PostRepository, browser: BrowserPort, lock: PipelineLockPort,
+        enricher: InternalLinkEnricher | None = None,
+    ):
+        """enricher: 있으면 자동 수정(RevisePostsUseCase)처럼 관련 글·내부 링크를 다시 붙인다
+        (티스토리). 티스토리 본문 변환은 post.internal_link_map이 없으면 내부 링크를 넣지 않는다."""
         self._repo = repo
         self._browser = browser
         self._lock = lock
+        self._enricher = enricher
 
     def execute(self, row_index: int) -> ManualPublishResult:
         if not self._lock.acquire():
@@ -44,11 +51,25 @@ class ReviseSelectedPostUseCase:
             try:
                 if not self._browser.login():
                     return ManualPublishResult.failed(row_index, f"{LOGIN_FAILED} — 수정대기 유지")
+                self._enrich(post)
                 return self._revise(post)
             finally:
                 self._browser.stop()
         finally:
             self._lock.release()
+
+    def _enrich(self, post: Post) -> None:
+        """자동 수정과 같은 범위(발행완료 최근 50건)로 관련 글·내부 링크 매핑을 붙인다.
+
+        관련 글은 메모리의 본문에만 더해진다 — 저장은 상태 열만 쓰므로 시트 본문에 쌓이지 않는다.
+        """
+        if self._enricher is None:
+            return
+        published = self._repo.find_published(limit=50)
+        self._enricher.enrich_with_related_links(
+            post, published, self._enricher.identify_hubs(published),
+        )
+        self._enricher.attach_internal_link_map(post, published)
 
     def _revise(self, post: Post) -> ManualPublishResult:
         post.mark_revising()

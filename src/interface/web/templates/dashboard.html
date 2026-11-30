@@ -118,11 +118,12 @@
 
 {% if recent_jobs %}
 <section class="card">
-  <h2>최근 수동 발행</h2>
+  <h2>최근 작업</h2>
   <ul class="jobs">
     {% for job in recent_jobs %}
     <li>
-      <a href="{{ url_for('job_status', job_id=job.job_id) }}">{{ job.row_index }}행</a>
+      {# 전체 생성·다시 로그인은 행이 없다(row 0) — '0행' 대신 작업 종류로 #}
+      <a href="{{ url_for('job_status', job_id=job.job_id) }}">{% if job.row_index > 0 %}{{ job.row_index }}행{% else %}{{ job_labels.get(job.kind, job.kind) }}{% endif %}</a>
       · {{ job.started_at.strftime("%m-%d %H:%M") }}
       · {% if job.result %}{{ job.result.message }}{% else %}진행 중{% endif %}
     </li>

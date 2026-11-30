@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Sequence
+from datetime import time
 
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
@@ -17,6 +18,9 @@ N8N_TIMEOUT_SECONDS = 900  # 대기 키워드 여러 건이면 LLM 호출이 길
 # scripts/build_naver_workflow.py 의 WORKFLOW_NAME과 같아야 한다(테스트가 확인)
 NAVER_WORKFLOW_NAME = "Blog Automation Pipeline A — Naver"
 TISTORY_WORKFLOW_NAME = "Blog Automation Pipeline A — Content Generation"
+# 두 워크플로의 Schedule Trigger 시각(n8n cron과 같아야 한다 — 테스트가 확인)
+NAVER_GENERATE_SCHEDULE = time(2, 0)
+TISTORY_GENERATE_SCHEDULE = time(1, 0)
 # n8n Check Duplicate 노드가 이 값의 비고가 있는 행만 처리한다(둘 다 같은 문자열)
 GENERATE_REQUEST = "생성요청"
 DEFAULT_N8N_CONTAINER = "blog-automation-n8n-1"

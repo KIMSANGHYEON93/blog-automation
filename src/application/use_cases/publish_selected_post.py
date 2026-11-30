@@ -32,6 +32,11 @@ from src.domain.value_objects.post_status import PostStatus
 logger = logging.getLogger(__name__)
 
 LOGIN_FAILED = "로그인 실패"
+# 잠금(.pipeline_b.lock)은 자동 실행과 대시보드 두 탭(발행·수정·다시 로그인)이 함께 쓴다.
+# 누가 쥐었는지는 알 수 없으니 자동 실행으로 단정하지 않는다(#40)
+LOCK_BUSY_MESSAGE = (
+    "다른 작업(자동 실행 또는 다른 탭의 발행·로그인)이 진행 중 — 끝난 뒤 다시 시도하세요"
+)
 
 
 class ManualPublishOutcome(Enum):
@@ -84,9 +89,7 @@ class PublishSelectedPostUseCase:
         # 잠금을 먼저 잡고 시트를 읽는다 — 잠금 전에 읽은 상태·쿼터·중복 판단은 그 사이
         # 자동 실행이 바꿨을 수 있다(오래된 판단으로 발행하지 않기)
         if not self._lock.acquire():
-            return ManualPublishResult.rejected(
-                row_index, "자동 파이프라인이 실행 중 — 끝난 뒤 다시 시도하세요",
-            )
+            return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
             return self._execute_locked(row_index)
         finally:

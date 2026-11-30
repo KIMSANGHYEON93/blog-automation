@@ -9,6 +9,7 @@ import logging
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.publish_selected_post import (
+    LOCK_BUSY_MESSAGE,
     LOGIN_FAILED,
     ManualPublishOutcome,
     ManualPublishResult,
@@ -35,9 +36,7 @@ class ReviseSelectedPostUseCase:
 
     def execute(self, row_index: int) -> ManualPublishResult:
         if not self._lock.acquire():
-            return ManualPublishResult.rejected(
-                row_index, "다른 작업(자동 발행 등)이 실행 중 — 끝난 뒤 다시 시도하세요",
-            )
+            return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
             # 잠금 뒤에 읽는다 — 그 사이 자동 수정이 끝냈을 수 있다
             post = next((p for p in self._repo.find_all() if p.row_index == row_index), None)

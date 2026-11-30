@@ -36,6 +36,7 @@ from src.domain.value_objects.post_status import PostStatus
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
 from src.interface.web.cache import RefreshingCache
 from src.interface.web.experience import register_experience_route
+from src.interface.web.generation import N8N_TIMEOUT_SECONDS
 from src.interface.web.jobs import JobState, PublishJobRunner
 from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, PasswordChanger
 
@@ -159,6 +160,7 @@ def create_app(
     doc_capture: Callable[[list[str]], list[tuple[str, str]]] | None = None,
     after_write: Callable[[], None] | None = None,  # 시트를 고친 POST 뒤 — 목록 캐시 비우기
     password_changer: PasswordChanger | None = None,  # 있으면 '비밀번호 변경' 화면(#35)
+    generate_schedule: time | None = None,  # n8n 예약 생성 시각 — 근처의 '지금 생성'은 경고(#40)
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
@@ -203,10 +205,32 @@ def create_app(
             _register_photo_route(app, edit_post, photo_store)
         if doc_capture is not None:
             _register_doc_capture_route(app, edit_post, doc_capture, clock)
-    _register_check_routes(app, list_posts, job_runner, preview, preview_raw, clock)
+    _register_check_routes(app, list_posts, job_runner, preview, preview_raw, clock,
+                           generate_schedule)
     if keywords is not None:
         _register_keyword_routes(app, keywords)
     return app
+
+
+def generation_overlap(now: datetime, schedule: time) -> time | None:
+    """'지금 생성'이 n8n 예약 생성과 겹칠 수 있으면 그 예약 시각.
+
+    한 번 실행은 최대 N8N_TIMEOUT_SECONDS — 그 안쪽 앞뒤면 두 실행이 같은 '대기' 행을 함께 읽는다.
+    """
+    window = timedelta(seconds=N8N_TIMEOUT_SECONDS)
+    for day in (-1, 0, 1):  # 23:50에 00:00 예약처럼 날짜를 넘는 경우
+        at = datetime.combine(now.date() + timedelta(days=day), schedule)
+        if abs(at - now) <= window:
+            return schedule
+    return None
+
+
+def _warn_generation_overlap(now: datetime, schedule: time | None) -> None:
+    """막지는 않는다 — 실제로 겹치지 않게 하는 일은 기존 잠금·n8n에 맡기고 사실만 알린다."""
+    at = generation_overlap(now, schedule) if schedule is not None else None
+    if at is not None:
+        flash(f"{at:%H:%M} 예약 생성과 겹칠 수 있습니다 — 같은 키워드가 두 번 생성될 수 있으니 "
+              "끝난 뒤 목록을 확인하세요.", "info")
 
 
 def automation_soon(now: datetime) -> time | None:
@@ -456,6 +480,7 @@ def _register_check_routes(
     preview: Callable[[PostSummary], str] | None,
     preview_raw: bool,
     clock: Callable[[], datetime],
+    generate_schedule: time | None = None,
 ) -> None:
     """발행 전 점검: 미리보기(변환 HTML)와 임시저장 시험(실제 에디터, 시트 변경 없음)."""
     app.jinja_env.globals["preview_enabled"] = preview is not None
@@ -487,6 +512,7 @@ def _register_check_routes(
         if job_id is None:
             flash("이미 진행 중인 작업이 있습니다. 끝난 뒤 다시 시도하세요.", "error")
             return redirect(url_for("post_detail", row_index=row_index))
+        _warn_generation_overlap(clock(), generate_schedule)
         return redirect(url_for("job_status", job_id=job_id))
 
     @app.post("/generate")
@@ -497,6 +523,7 @@ def _register_check_routes(
         if job_id is None:
             flash("이미 진행 중인 작업이 있습니다. 끝난 뒤 다시 시도하세요.", "error")
             return redirect(url_for("index"))
+        _warn_generation_overlap(clock(), generate_schedule)
         return redirect(url_for("job_status", job_id=job_id))
 
     @app.post("/relogin")

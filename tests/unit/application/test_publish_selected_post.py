@@ -4,6 +4,7 @@ from __future__ import annotations
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.publish_selected_post import (
     EXPERIENCE_PLACEHOLDER,
+    LOCK_BUSY_MESSAGE,
     LOGIN_FAILED,
     ManualPublishOutcome,
     PublishSelectedPostUseCase,
@@ -147,7 +148,9 @@ class TestManualPublishRejected:
         browser, lock = MockBrowserAdapter(), FakeLock(available=False)
         result = _use_case(InMemoryPostRepository([post]), browser, lock).execute(row_index=2)
         assert result.outcome == ManualPublishOutcome.REJECTED
-        assert "실행 중" in result.message
+        # 다른 탭 작업일 수도 있다 — 자동 실행으로 단정하지 않는다
+        assert result.message == LOCK_BUSY_MESSAGE
+        assert "다른 탭" in result.message
         assert browser.started is False
         assert lock.released is False
         assert post.status == PostStatus.PENDING

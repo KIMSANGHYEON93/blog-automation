@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from src.application.use_cases.publish_selected_post import ManualPublishOutcome
+from src.application.use_cases.publish_selected_post import (
+    LOCK_BUSY_MESSAGE,
+    ManualPublishOutcome,
+)
 from src.application.use_cases.revise_selected_post import ReviseSelectedPostUseCase
 from src.domain.entities.post import Post
 from src.domain.value_objects.post_content import PostContent
@@ -63,6 +66,7 @@ def test_다른_작업이_락을_쥐고_있으면_거부():
     assert result.outcome == ManualPublishOutcome.REJECTED
     assert post.status == PostStatus.REVISION_PENDING
     assert not browser.updated_posts
+    assert result.message == LOCK_BUSY_MESSAGE
 
 
 def test_실패하면_수정대기로_돌아가_다시_시도할_수_있다():

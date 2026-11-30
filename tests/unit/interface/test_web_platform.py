@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from src.application.use_cases.publish_selected_post import (
+    LOCK_BUSY_MESSAGE,
     LOGIN_FAILED,
     ManualPublishOutcome,
     ManualPublishResult,
@@ -155,6 +156,30 @@ def test_재로그인은_락이_잡혀_있으면_거부(config, tmp_path, monkey
     )
     result = build_relogin(config, tmp_path, _Lock(free=False))(0)
     assert result.outcome is ManualPublishOutcome.REJECTED and called == []
+    assert result.message == LOCK_BUSY_MESSAGE
+
+
+def test_카카오_재로그인도_락이_잡혀_있으면_같은_문구(config, tmp_path, monkeypatch):
+    result = _kakao(config, tmp_path, monkeypatch, _KakaoBrowser(), _Lock(free=False))
+    assert result.outcome is ManualPublishOutcome.REJECTED
+    assert result.message == LOCK_BUSY_MESSAGE
+
+
+def test_네이버_재로그인_중_예외는_사용자용_문구로_돌려주고_락을_푼다(
+    config, tmp_path, monkeypatch, caplog,
+):
+    def boom(self, login_id, password):
+        raise RuntimeError("chrome 실패 https://x/api?key=AIzaSECRETVALUE123")
+
+    monkeypatch.setattr(NaverBrowserAdapter, "relogin", boom)
+    lock = _Lock()
+    with caplog.at_level("WARNING"):
+        result = build_relogin(config, tmp_path, lock)(0)
+    assert result.outcome is ManualPublishOutcome.FAILED
+    assert result.message.startswith("네이버 로그인 중 오류(RuntimeError)")
+    assert "AIzaSECRETVALUE123" not in result.message
+    assert lock.released
+    assert "RuntimeError" in caplog.text and "AIzaSECRETVALUE123" not in caplog.text
 
 
 class _KakaoBrowser:
@@ -208,3 +233,17 @@ def test_카카오_재로그인은_락이_잡혀_있으면_브라우저를_열�
     monkeypatch.setattr("src.interface.web.platform.make_browser", forbidden)
     result = build_kakao_relogin(config, tmp_path, _Lock(free=False), None, None)(0)
     assert result.outcome is ManualPublishOutcome.REJECTED
+
+
+def test_카카오_재로그인_예외도_화면에는_형식만_로그에는_가린_원문(
+    config, tmp_path, monkeypatch, caplog,
+):
+    error = RuntimeError("kakao 실패 https://x/api?key=AIzaSECRETVALUE123")
+    browser, lock = _KakaoBrowser(error=error), _Lock()
+    with caplog.at_level("WARNING"):
+        result = _kakao(config, tmp_path, monkeypatch, browser, lock)
+    assert result.outcome is ManualPublishOutcome.FAILED
+    assert result.message.startswith("카카오 로그인 중 오류(RuntimeError)")
+    assert "kakao 실패" not in result.message and "AIzaSECRETVALUE123" not in result.message
+    assert browser.stopped and lock.released
+    assert "kakao 실패" in caplog.text and "AIzaSECRETVALUE123" not in caplog.text

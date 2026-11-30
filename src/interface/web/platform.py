@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from src.application.use_cases.publish_selected_post import (
+    LOCK_BUSY_MESSAGE,
     LOGIN_FAILED,
     ManualPublishOutcome,
     ManualPublishResult,
@@ -19,6 +21,7 @@ from src.domain.ports.browser_port import BrowserPort
 from src.domain.ports.notification_port import NotificationPort
 from src.domain.ports.pipeline_lock_port import PipelineLockPort
 from src.domain.services.quota_manager import DEFAULT_DAILY_LIMIT
+from src.domain.services.secret_masking import mask_secrets
 from src.domain.value_objects.credentials import Credentials
 from src.domain.value_objects.site_profile import SiteProfile
 from src.infrastructure.browser.naver.adapter import (
@@ -34,6 +37,8 @@ from src.infrastructure.notification.telegram_adapter import TelegramNotificatio
 
 NAVER_DAILY_LIMIT = 1
 PORTAL_NAME = "통합 블로그 포탈"  # 헤더·탭 제목·로그인 화면 이름 — 블로그 구분은 상단 탭이 한다
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -139,9 +144,7 @@ def build_relogin(
 
     def relogin(row_index: int) -> ManualPublishResult:
         if not lock.acquire():
-            return ManualPublishResult.rejected(
-                row_index, "자동 파이프라인이 실행 중 — 끝난 뒤 다시 시도하세요",
-            )
+            return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
             adapter = NaverBrowserAdapter(
                 config.naver_blog_id,
@@ -150,6 +153,14 @@ def build_relogin(
                 max_delay=0,
             )
             ok, message = adapter.relogin(config.naver_login_id, config.naver_login_pw)
+        except Exception as e:  # 브라우저 기동 실패 등 — 카카오처럼 화면에는 사용자용 문구로
+            # 예외 문구에 요청 URL(키 포함)이 들어 있을 수 있어 가린 뒤 남긴다
+            logger.warning(mask_secrets(f"네이버 다시 로그인 중 예외: {type(e).__name__}: {e}"))
+            return ManualPublishResult(
+                ManualPublishOutcome.FAILED, row_index,
+                f"네이버 로그인 중 오류({type(e).__name__}) — 잠시 후 다시 시도하고, "
+                "반복되면 로그를 확인하세요",
+            )
         finally:
             lock.release()
         outcome = ManualPublishOutcome.LOGGED_IN if ok else ManualPublishOutcome.FAILED
@@ -170,9 +181,7 @@ def build_kakao_relogin(
 
     def relogin(row_index: int) -> ManualPublishResult:
         if not lock.acquire():
-            return ManualPublishResult.rejected(
-                row_index, "자동 파이프라인이 실행 중 — 끝난 뒤 다시 시도하세요",
-            )
+            return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
             browser = make_browser(profile, config, project_root, notifier, site_profile)
             browser.start()
@@ -180,10 +189,12 @@ def build_kakao_relogin(
                 ok = browser.login()
             finally:
                 browser.stop()
-        except Exception as e:  # 브라우저 기동·카카오 화면 오류도 화면에 이유를 남긴다
+        except Exception as e:  # 브라우저 기동·카카오 화면 오류 — 네이버와 같이 화면엔 형식만
+            logger.warning(mask_secrets(f"카카오 다시 로그인 중 예외: {type(e).__name__}: {e}"))
             return ManualPublishResult(
                 ManualPublishOutcome.FAILED, row_index,
-                f"카카오 로그인 중 오류: {type(e).__name__}: {e}",
+                f"카카오 로그인 중 오류({type(e).__name__}) — 잠시 후 다시 시도하고, "
+                "반복되면 로그를 확인하세요",
             )
         finally:
             lock.release()

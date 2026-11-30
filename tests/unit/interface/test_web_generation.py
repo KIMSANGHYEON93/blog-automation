@@ -88,3 +88,18 @@ def test_실행이_실패해도_표시를_지운다(monkeypatch):
     with pytest.raises(TimeoutError):
         build_generator("c", "wf", lambda: (0, set()), mark=lambda r, v: marks.append((r, v)))(7)
     assert marks[-1] == (7, "")
+
+
+def test_예약_생성_시각은_n8n_cron과_같다():
+    import json
+    from pathlib import Path
+
+    from src.interface.web.generation import NAVER_GENERATE_SCHEDULE, TISTORY_GENERATE_SCHEDULE
+
+    root = Path(__file__).resolve().parents[3] / "n8n"
+    for name, schedule in (("workflow_naver.json", NAVER_GENERATE_SCHEDULE),
+                           ("workflow_complete.json", TISTORY_GENERATE_SCHEDULE)):
+        nodes = json.loads((root / name).read_text(encoding="utf-8"))["nodes"]
+        trigger = next(n for n in nodes if n["type"].endswith("scheduleTrigger"))
+        cron = trigger["parameters"]["rule"]["interval"][0]["expression"]
+        assert cron == f"{schedule.minute} {schedule.hour} * * *", name

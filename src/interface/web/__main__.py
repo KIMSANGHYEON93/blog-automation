@@ -68,7 +68,9 @@ from src.interface.web.auth import AdminAuthenticator, LoginThrottle
 from src.interface.web.cache import RefreshingCache
 from src.interface.web.generation import (
     DEFAULT_N8N_CONTAINER,
+    NAVER_GENERATE_SCHEDULE,
     NAVER_WORKFLOW_NAME,
+    TISTORY_GENERATE_SCHEDULE,
     TISTORY_WORKFLOW_NAME,
     build_generator,
 )
@@ -446,6 +448,10 @@ def _build_app(
         ),
         # 공식 문서 캡처는 두 블로그 모두 — 티스토리는 발행 때 첨부로 올려 치환자로 바꾼다
         doc_capture=lambda urls: capture_official_docs(urls, PROJECT_ROOT / DEFAULT_PHOTO_DIR),
+        # '지금 생성'이 n8n 예약 생성 시각 근처면 경고만 한다(#40)
+        generate_schedule=(
+            NAVER_GENERATE_SCHEDULE if profile.name == "naver" else TISTORY_GENERATE_SCHEDULE
+        ),
     )
 
 

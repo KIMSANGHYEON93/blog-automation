@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from src.domain.ports.post_repository import PostRepository
 from src.domain.ports.sitemap_port import SitemapPort
+from src.domain.value_objects.post_status import PostStatus
 from src.domain.value_objects.sitemap_entry import SitemapEntry
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,9 @@ class GenerateSitemapUseCase:
         self._sitemap = sitemap
 
     def execute(self, output_path: str = "sitemap.xml") -> SitemapResult:
-        published = self._repo.find_published(limit=500)
+        # 발행완료 전부(시트 순서). find_published(limit)는 위에서부터 limit건에서 멈춰
+        # 500건을 넘으면 가장 새 글이 빠졌다(#42). find_all도 시트를 한 번 읽는 것은 같다
+        published = [p for p in self._repo.find_all() if p.status == PostStatus.PUBLISHED]
 
         if not published:
             logger.info("sitemap 생성 대상 포스트 없음")

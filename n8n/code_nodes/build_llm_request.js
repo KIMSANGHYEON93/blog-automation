@@ -13,10 +13,14 @@ const PROVIDERS = {
     body: (sys, user, opts) => {
       // google_search는 넣지 않는다 — 장문 생성 요청에서는 모델이 검색을 고르지 않았다
       // (32건 모두 0회, #17). 검색은 앞 단계 Research Request가 따로 하고 결과를 user_message에 넣는다
+      const generationConfig = { maxOutputTokens: opts.maxTokens, temperature: opts.temperature };
+      // 검증은 생각 수준 low — 판정은 기본(medium)과 같고 비용 −22%·지연 절반(#18 비교, 2026-12-01).
+      // 3.8-flash는 thinking을 끌 수 없다(minimal 미지원). 생성 호출은 기본 수준 그대로
+      if (opts.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel };
       return {
         contents: [{ role: 'user', parts: [{ text: user }] }],
         systemInstruction: { parts: [{ text: sys }] },
-        generationConfig: { maxOutputTokens: opts.maxTokens, temperature: opts.temperature },
+        generationConfig,
       };
     },
   },
@@ -41,7 +45,7 @@ const PROVIDERS = {
 
 function optionsFor(llmPurpose) {
   return llmPurpose === 'verification'
-    ? { maxTokens: 4096, temperature: 0, model: 'claude-haiku-4-5-20251001' }
+    ? { maxTokens: 4096, temperature: 0, model: 'claude-haiku-4-5-20251001', thinkingLevel: 'low' }
     : { maxTokens: 32768, temperature: 0.7 };
 }
 

@@ -9,6 +9,7 @@ from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.html_transformer import (
     MOBILE_AD_SLOTS,
     MOBILE_SYSTEM_FONT_STYLE,
+    RUM_SNIPPET,
     append_faq_schema,
     append_naver_cta,
     prepend_mobile_font_style,
@@ -73,9 +74,9 @@ def test_CTA_주소는_이스케이프한다():
     assert '"><script>' not in append_naver_cta("<p>x</p>", 'https://x/"><script>')
 
 
-def test_렌더링하면_CTA가_맨_끝에_붙는다():
+def test_렌더링하면_CTA가_본문_끝_RUM_블록_바로_앞에_붙는다():
     html = render_tistory_html(sample_post(), "kimsanghyeon", CTA_URL)
-    assert html.rstrip().endswith("</div>")
+    assert html.endswith("</div>\n" + RUM_SNIPPET)
     assert html.rfind("네이버 블로그 이웃 추가") > html.rfind("application/ld+json")
 
 

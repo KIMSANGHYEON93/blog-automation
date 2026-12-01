@@ -172,13 +172,28 @@ def append_naver_cta(html_text: str, url: str) -> str:
 # 티스토리 모바일(/m/) 기본 CSS는 Pretendard(약 2MB)를 font-display 없이 불러
 # 본문 텍스트가 LCP인 글의 모바일 LCP를 늦춘다. 본문 첫머리 <style>로 시스템 글꼴을 쓰게 한다.
 # #31 비공개 글에서 티스토리가 이 블록을 바이트 그대로 남기고, 모바일 LCP가 줄어든 것을 확인했다.
-# 선택자는 모바일 템플릿용이라 데스크톱에는 효과가 없다. 광고 자리 예약 규칙은 넣지 않는다(보류).
+# 선택자는 모바일 템플릿용이라 데스크톱에는 효과가 없다.
+#
+# 제목과 본문 사이 광고 2개(ins.adsbygoogle margin:50px, .revenue_unit_wrap)는 늦게 높이를 잡아
+# 본문을 민다(717 모바일 CLS 0.59). 300px 예약으로 0.03이 된다(#43, 250·280px는 실패 회차가
+# 있었다). 시스템 글꼴이 있어야 LCP가 제목으로 바뀌어도 느려지지 않는다 — 그래서 같은 블록에 둔다.
+# 데스크톱 스킨에도 같은 광고가 있어(div.article-view 아래) 모바일 템플릿의 article.mobile-article
+# 직속 자식으로만 범위를 좁힌다(#45). 데스크톱에서 Hero가 밀리면 LCP가 늦어진다(#34).
+# /m/에는 광고 칸이 셋이다: 본문 위 인벤토리 ins, 본문 위·아래 revenue_unit_wrap.
+# 본문 위 두 칸만 잡는다 — ins는 style 문자열 대신(AdSense가 style을 다시 쓰면 풀린다)
+# 티스토리가 넣는 data-ad-type으로, revenue_unit_wrap은 본문(.blogview_content) 뒤의 것을 뺀다.
+MOBILE_AD_SLOTS = (
+    '.mobile-article>ins.adsbygoogle[data-ad-type="inventory"],'
+    ".mobile-article>.revenue_unit_wrap:not(.blogview_content~.revenue_unit_wrap)"
+)
+MOBILE_AD_RESERVE_PX = 300
 MOBILE_SYSTEM_FONT_STYLE = (
     "<style>.tit_blogview,.blogview_content p,.blogview_content li,"
     ".blogview_content h2,.blogview_content h3,.blogview_content h4,"
     ".blogview_content td,.blogview_content th,.blogview_content blockquote"
     '{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",'
-    '"Malgun Gothic",sans-serif!important}</style>'
+    '"Malgun Gothic",sans-serif!important}'
+    f"{MOBILE_AD_SLOTS}{{min-height:{MOBILE_AD_RESERVE_PX}px}}</style>"
 )
 _LEADING_HEAD = re.compile(r"\s*<head\b[^>]*>.*?</head>", re.IGNORECASE | re.DOTALL)
 

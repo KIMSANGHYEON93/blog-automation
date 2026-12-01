@@ -7,6 +7,7 @@ from src.domain.entities.post import Post
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.html_transformer import (
+    MOBILE_AD_SLOTS,
     MOBILE_SYSTEM_FONT_STYLE,
     append_faq_schema,
     append_naver_cta,
@@ -132,10 +133,62 @@ def test_티스토리_본문은_head_다음_첫머리에_글꼴_style_한_블록
     assert html.count("<style>") == 1
 
 
-def test_글꼴_style은_시스템_글꼴만_있고_광고_자리_예약은_없다():
-    assert "Apple SD Gothic Neo" in MOBILE_SYSTEM_FONT_STYLE
-    assert "revenue_unit_wrap" not in MOBILE_SYSTEM_FONT_STYLE
-    assert "min-height" not in MOBILE_SYSTEM_FONT_STYLE
+FONT_RULE_31 = (  # #31 비공개 글에서 티스토리가 그대로 남긴 글꼴 규칙 — 바뀌면 안 된다
+    ".tit_blogview,.blogview_content p,.blogview_content li,.blogview_content h2,"
+    ".blogview_content h3,.blogview_content h4,.blogview_content td,.blogview_content th,"
+    '.blogview_content blockquote{font-family:-apple-system,BlinkMacSystemFont,'
+    '"Apple SD Gothic Neo","Malgun Gothic",sans-serif!important}'
+)
+# 실제 저장 HTML(2026-12-01)에서 스크립트·본문 내용만 뺀 조각: /m/717의 article.mobile-article
+# (광고 칸 셋 — 본문 위 인벤토리 ins, 본문 위·아래 revenue_unit_wrap)과 /717 스킨의 div.article-view
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
+
+
+def _soup(name: str):
+    from bs4 import BeautifulSoup
+
+    return BeautifulSoup((FIXTURES / name).read_text(encoding="utf-8"), "html.parser")
+
+
+def _reserved(soup) -> list:
+    return soup.select(MOBILE_AD_SLOTS)
+
+
+def test_글꼴_규칙은_31_그대로이고_광고_2개_300px_예약이_같은_블록에_있다():
+    assert (
+        f"<style>{FONT_RULE_31}{MOBILE_AD_SLOTS}{{min-height:300px}}</style>"
+    ) == MOBILE_SYSTEM_FONT_STYLE
+    assert MOBILE_SYSTEM_FONT_STYLE.count("<style>") == 1
+    assert all(s.startswith(".mobile-article>") for s in MOBILE_AD_SLOTS.split(","))
+
+
+def test_모바일은_본문_위_광고_2칸에만_걸리고_본문_아래_칸은_빠진다():
+    soup = _soup("tistory_m717_ad_slots.html")
+    article = soup.select_one("article.mobile-article")
+    content = article.select_one(":scope > .blogview_content")
+    slots = article.select(":scope > ins.adsbygoogle, :scope > .revenue_unit_wrap")
+    assert len(slots) == 3  # 실제 /m/ 구조: 위 2칸 + 아래 1칸
+    # bs4 Tag의 ==는 내용 비교라 위·아래 revenue_unit_wrap(내용 같음)을 가리지 못한다 — id로 본다
+    before = {id(el) for el in content.find_previous_siblings()}
+    above = [id(el) for el in slots if id(el) in before]
+    assert [id(el) for el in _reserved(soup)] == above and len(above) == 2
+    below = article.select_one(":scope > .blogview_content ~ .revenue_unit_wrap")
+    assert below is not None and id(below) not in {id(el) for el in _reserved(soup)}
+
+
+def test_데스크톱_스킨_광고에는_하나도_걸리지_않는다():
+    soup = _soup("tistory_d717_ad_slots.html")
+    assert soup.select("ins.adsbygoogle") and soup.select(".revenue_unit_wrap")
+    assert _reserved(soup) == []
+
+
+def test_AdSense가_ins의_style을_다시_써도_계속_걸린다():
+    # 예전 선택자 [style*="margin:50px"]는 style 재직렬화("margin: 50px 0px; …")에 풀렸다(#45 qa)
+    soup = _soup("tistory_m717_ad_slots.html")
+    ins = soup.select_one('article.mobile-article > ins.adsbygoogle[data-ad-type="inventory"]')
+    ins["style"] = "margin: 50px 0px; display: block; height: 0px;"
+    ins["data-adsbygoogle-status"] = "done"
+    assert ins in _reserved(soup)
 
 
 def test_글꼴_style은_두_번_넣지_않는다():

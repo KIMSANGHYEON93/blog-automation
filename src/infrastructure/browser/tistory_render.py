@@ -77,4 +77,6 @@ def render_tistory_html(
     # 모바일 시스템 글꼴 <style>은 최적화·스타일러 뒤에 넣는다 — 파서가 블록을 다시 쓰지 않게
     html_body = html_transformer.prepend_mobile_font_style(html_body)
     # 스타일러 뒤에 붙인다 — CTA는 자체 인라인 스타일을 가지고, 스타일러가 바꾸지 않게
-    return html_transformer.append_naver_cta(html_body, cta_url)
+    html_body = html_transformer.append_naver_cta(html_body, cta_url)
+    # RUM(+모바일 gtag) <script>는 맨 마지막 — 파서·스타일러가 스크립트를 다시 쓰지 않게(#44)
+    return html_transformer.append_rum_snippet(html_body)

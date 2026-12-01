@@ -210,3 +210,51 @@ def prepend_mobile_font_style(html_text: str) -> str:
     head = _LEADING_HEAD.match(html_text)
     pos = head.end() if head else 0
     return html_text[:pos] + MOBILE_SYSTEM_FONT_STYLE + html_text[pos:]
+
+
+# 실사용자 성능 측정(RUM, #44): web-vitals의 LCP·CLS·INP·TTFB를 GA4 이벤트로 보낸다.
+# CrUX에 이 블로그의 필드 데이터가 없어(#9) 직접 잰다. 설계는 backups/rum_s44/DESIGN_RUM.md.
+#
+# 모바일 웹(/m/)은 사용자 스킨을 쓰지 않아 gtag가 없다(#54에서 GA 플러그인을 껐다 — 플러그인의
+# cookie_flags 'max-age=0'이 _ga 쿠키를 지워 수집이 0이었다). 그래서 이 블록이 window.gtag가
+# 없을 때만 gtag.js를 불러 config한다. 데스크톱은 스킨 head의 gtag가 본문보다 먼저 정의되므로
+# 이 블록은 gtag를 다시 불러오지도 config하지도 않는다 — 중복 로드·page_view 이중 집계가 없다.
+# web-vitals는 load 뒤에 불러 LCP·FCP와 경쟁하지 않고, 버전·SRI를 고정해 CDN 파일이 바뀌면 로드가
+# 거부된다(RUM만 멈추고 페이지는 그대로). window.__rum은 한 페이지에 두 번 실행되지 않게 하고,
+# window.__rumOff가 참이면(스킨 head에서 켜는 끄개) 아무것도 하지 않는다.
+# 티스토리는 본문 <script>를 바이트 그대로 남긴다(#44 비공개 글 718에서 확인). 스크립트 안에는
+# '<', '>', '&'를 쓰지 않는다 — 에디터·HTML 처리기가 엔티티로 바꿀 수 있는 문자다.
+RUM_MARKER = 'data-rum="wv5"'
+GA_MEASUREMENT_ID = "G-4Y6XE181NC"
+WEB_VITALS_URL = "https://cdn.jsdelivr.net/npm/web-vitals@5.1.0/dist/web-vitals.iife.js"
+WEB_VITALS_SRI = "sha384-XzvJjaKAqaeJA5Awe0vEUYwNycn43heCG+3YEtonBl3fCbYs2vTV3Wk+d5NGANcr"
+RUM_SNIPPET = (
+    f"<script {RUM_MARKER}>(function(w,d){{"
+    "if(w.__rumOff||w.__rum)return;w.__rum=1;"
+    f"var ID='{GA_MEASUREMENT_ID}';"
+    "if(typeof w.gtag!=='function'){"
+    "w.dataLayer=w.dataLayer||[];w.gtag=function(){w.dataLayer.push(arguments);};"
+    "w.gtag('js',new Date());w.gtag('config',ID);"
+    "var g=d.createElement('script');g.async=true;"
+    "g.src='https://www.googletagmanager.com/gtag/js?id='+ID;d.head.appendChild(g);}"
+    "function send(m){w.gtag('event',m.name,{metric_value:m.value,metric_delta:m.delta,"
+    "metric_id:m.id,metric_rating:m.rating,page_path:location.pathname,"
+    "rum_device:/^\\/m\\//.test(location.pathname)?'mobile_web':'pc_skin',"
+    "non_interaction:true});}"
+    "function go(){var s=d.createElement('script');"
+    f"s.src='{WEB_VITALS_URL}';s.integrity='{WEB_VITALS_SRI}';"
+    "s.crossOrigin='anonymous';s.async=true;"
+    "s.onload=function(){var v=w.webVitals;"
+    "v.onLCP(send);v.onCLS(send);v.onINP(send);v.onTTFB(send);};"
+    "d.head.appendChild(s);}"
+    "if(d.readyState==='complete')setTimeout(go,0);"
+    "else w.addEventListener('load',function(){setTimeout(go,0);});"
+    "})(window,document);</script>"
+)
+
+
+def append_rum_snippet(html_text: str) -> str:
+    """본문 맨 끝에 RUM(+모바일 gtag) 블록을 한 번만 붙인다(티스토리 전용, 멱등)."""
+    if not html_text or RUM_MARKER in html_text:
+        return html_text
+    return f"{html_text}\n{RUM_SNIPPET}"

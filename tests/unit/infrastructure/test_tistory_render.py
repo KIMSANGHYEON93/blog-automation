@@ -155,12 +155,37 @@ def _reserved(soup) -> list:
     return soup.select(MOBILE_AD_SLOTS)
 
 
-def test_글꼴_규칙은_31_그대로이고_광고_2개_300px_예약이_같은_블록에_있다():
+def test_글꼴_규칙은_31_그대로이고_광고_예약은_화면_폭_높이로_같은_블록에_있다():
+    # 채워진 반응형 광고는 높이 = 화면 폭(360·390·412 실측, backups/lcp719_s45/MIDAD_FINDINGS.md).
+    # 300px 예약은 60~112px 모자라 채워질 때 본문을 밀었다. 430px(큰 폰) 위는 측정이 없어 막는다.
     assert (
-        f"<style>{FONT_RULE_31}{MOBILE_AD_SLOTS}{{min-height:300px}}</style>"
+        f"<style>{FONT_RULE_31}{MOBILE_AD_SLOTS}{{min-height:min(100vw,430px)}}</style>"
     ) == MOBILE_SYSTEM_FONT_STYLE
     assert MOBILE_SYSTEM_FONT_STYLE.count("<style>") == 1
     assert all(s.startswith(".mobile-article>") for s in MOBILE_AD_SLOTS.split(","))
+
+
+def test_배치_B에서도_본문_위_래퍼는_잡고_본문_아래_래퍼는_뺀다():
+    # 티스토리는 요청마다 배치 A(717: 위에 ins·wrap)와 B(719: 위에 wrap만)를 섞어 준다
+    soup = _soup("tistory_m719_ad_slots.html")
+    article = soup.select_one("article.mobile-article")
+    content = article.select_one(":scope > .blogview_content")
+    above_wrap = content.find_previous_sibling("div", class_="revenue_unit_wrap")
+    below_wrap = content.find_next_sibling("div", class_="revenue_unit_wrap")
+    reserved = {id(el) for el in _reserved(soup)}
+    assert above_wrap is not None and id(above_wrap) in reserved
+    assert below_wrap is not None and id(below_wrap) not in reserved
+    # 범위는 #45 그대로: 인벤토리 ins는 위치와 상관없이 잡힌다(B에서는 본문 뒤라 CLS와 무관)
+    ins = article.select_one(':scope > ins.adsbygoogle[data-ad-type="inventory"]')
+    assert id(ins) in reserved and id(ins) in {id(el) for el in content.find_next_siblings()}
+    assert len(reserved) == 2
+
+
+def test_본문_안에는_광고_칸이_없어_새_선택자가_필요_없다():
+    # "본문 중간 광고 래퍼"로 센 것은 우리 <style> 속 선택자 글자였다(MIDAD_FINDINGS.md)
+    for name in ("tistory_m717_ad_slots.html", "tistory_m719_ad_slots.html"):
+        content = _soup(name).select_one(".blogview_content")
+        assert content.select("ins.adsbygoogle, .revenue_unit_wrap") == []
 
 
 def test_모바일은_본문_위_광고_2칸에만_걸리고_본문_아래_칸은_빠진다():

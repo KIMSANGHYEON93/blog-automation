@@ -182,18 +182,26 @@ def append_naver_cta(html_text: str, url: str) -> str:
 # /m/에는 광고 칸이 셋이다: 본문 위 인벤토리 ins, 본문 위·아래 revenue_unit_wrap.
 # 본문 위 두 칸만 잡는다 — ins는 style 문자열 대신(AdSense가 style을 다시 쓰면 풀린다)
 # 티스토리가 넣는 data-ad-type으로, revenue_unit_wrap은 본문(.blogview_content) 뒤의 것을 뺀다.
+# 티스토리는 요청마다 배치를 바꾼다: A(위에 ins·wrap) / B(위에 wrap만, ins는 본문 뒤).
+# 본문 안 광고는 없다.
+#
+# 예약 높이: 채워진 반응형 광고는 높이가 화면 폭과 같다(폭 360·390·412에서 ins 360·390·412,
+# wrap은 padding 20+20이 붙어 400·430·452 — content-box라 min-height만 맞추면 된다). 300px은
+# 60~112px 모자라 채워질 때 본문을 밀었다(#45 보완, backups/lcp719_s45/MIDAD_FINDINGS.md).
+# 430px(큰 폰) 위는 광고 모양을 재지 않아 그 이상은 예약하지 않는다.
+# 부작용: 광고가 비어 티스토리가 칸을 숨기면 예약한 만큼(최대 470px) 본문이 위로 올라간다.
 MOBILE_AD_SLOTS = (
     '.mobile-article>ins.adsbygoogle[data-ad-type="inventory"],'
     ".mobile-article>.revenue_unit_wrap:not(.blogview_content~.revenue_unit_wrap)"
 )
-MOBILE_AD_RESERVE_PX = 300
+MOBILE_AD_RESERVE = "min(100vw,430px)"
 MOBILE_SYSTEM_FONT_STYLE = (
     "<style>.tit_blogview,.blogview_content p,.blogview_content li,"
     ".blogview_content h2,.blogview_content h3,.blogview_content h4,"
     ".blogview_content td,.blogview_content th,.blogview_content blockquote"
     '{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",'
     '"Malgun Gothic",sans-serif!important}'
-    f"{MOBILE_AD_SLOTS}{{min-height:{MOBILE_AD_RESERVE_PX}px}}</style>"
+    f"{MOBILE_AD_SLOTS}{{min-height:{MOBILE_AD_RESERVE}}}</style>"
 )
 _LEADING_HEAD = re.compile(r"\s*<head\b[^>]*>.*?</head>", re.IGNORECASE | re.DOTALL)
 

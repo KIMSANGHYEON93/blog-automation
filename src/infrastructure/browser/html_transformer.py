@@ -232,6 +232,8 @@ def prepend_mobile_font_style(html_text: str) -> str:
 # window.__rumOff가 참이면(스킨 head에서 켜는 끄개) 아무것도 하지 않는다.
 # 티스토리는 본문 <script>를 바이트 그대로 남긴다(#44 비공개 글 718에서 확인). 스크립트 안에는
 # '<', '>', '&'를 쓰지 않는다 — 에디터·HTML 처리기가 엔티티로 바꿀 수 있는 문자다.
+# 이벤트 매개변수 이름은 gtag 설정 필드와 겹치면 안 된다: page_path는 gtag가 가로채 dp로 보내고
+# ep.page_path를 싣지 않아 GA4 맞춤 차원이 비었다(#9 실측). 그래서 경로는 rum_path로 보낸다.
 RUM_MARKER = 'data-rum="wv5"'
 GA_MEASUREMENT_ID = "G-4Y6XE181NC"
 WEB_VITALS_URL = "https://cdn.jsdelivr.net/npm/web-vitals@5.1.0/dist/web-vitals.iife.js"
@@ -246,7 +248,7 @@ RUM_SNIPPET = (
     "var g=d.createElement('script');g.async=true;"
     "g.src='https://www.googletagmanager.com/gtag/js?id='+ID;d.head.appendChild(g);}"
     "function send(m){w.gtag('event',m.name,{metric_value:m.value,metric_delta:m.delta,"
-    "metric_id:m.id,metric_rating:m.rating,page_path:location.pathname,"
+    "metric_id:m.id,metric_rating:m.rating,rum_path:location.pathname,"
     "rum_device:/^\\/m\\//.test(location.pathname)?'mobile_web':'pc_skin',"
     "non_interaction:true});}"
     "function go(){var s=d.createElement('script');"

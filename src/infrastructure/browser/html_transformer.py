@@ -189,10 +189,25 @@ def append_naver_cta(html_text: str, url: str) -> str:
 # wrap은 padding 20+20이 붙어 400·430·452 — content-box라 min-height만 맞추면 된다). 300px은
 # 60~112px 모자라 채워질 때 본문을 밀었다(#45 보완, backups/lcp719_s45/MIDAD_FINDINGS.md).
 # 430px(큰 폰) 위는 광고 모양을 재지 않아 그 이상은 예약하지 않는다.
-# 부작용: 광고가 비어 티스토리가 칸을 숨기면 예약한 만큼(최대 470px) 본문이 위로 올라간다.
-MOBILE_AD_SLOTS = (
-    '.mobile-article>ins.adsbygoogle[data-ad-type="inventory"],'
+#
+# 칸 고정(#4): 광고가 비면 티스토리 /m/ index.css가 칸을 접는다 — wrap은
+# `.revenue_unit_wrap:has(ins[data-ad-status=unfilled]){display:none}`, ins는
+# `ins.adsbygoogle[data-ad-status=unfilled]{display:none!important}`. 봇(PSI)은 광고가 늘 비어
+# 본문이 수백 px 끌려 올라왔다(CLS 약 0.40). 본문 위 wrap은 display를 되살려 빈 칸으로 둔다.
+# 인벤토리 ins는 되살리지 않는다: 비면 티스토리 JS가 바로 뒤 NaverAd에 네이버 대체 광고를 그리므로
+# ins까지 남기면 두 칸이 된다. 대신 그 NaverAd가 ins 자리를 물려받는다: 예약 + margin 50·50에서
+# 뒤 wrap의 margin-top 20과 겹치는 몫을 뺀 80px. 본문 뒤 NaverAd(배치 B)는 CLS와 무관해 뺀다.
+# 헤드리스 412폭 미채움 CLS: 배치 A 0.99 → 0, 배치 B 0.40 → 0. 채움은 0 그대로다.
+# 광고는 잘리지 않는다: wrap은 min-height라 예약보다 큰 광고면 커진다.
+MOBILE_AD_WRAP_ABOVE = (
     ".mobile-article>.revenue_unit_wrap:not(.blogview_content~.revenue_unit_wrap)"
+)
+MOBILE_AD_SLOTS = (
+    f'.mobile-article>ins.adsbygoogle[data-ad-type="inventory"],{MOBILE_AD_WRAP_ABOVE}'
+)
+MOBILE_AD_NAVER_FALLBACK = (
+    '.mobile-article>ins.adsbygoogle[data-ad-type="inventory"][data-ad-status="unfilled"]'
+    '~[data-react-app="NaverAd"]:not(.blogview_content~[data-react-app="NaverAd"])'
 )
 MOBILE_AD_RESERVE = "min(100vw,430px)"
 MOBILE_SYSTEM_FONT_STYLE = (
@@ -201,7 +216,9 @@ MOBILE_SYSTEM_FONT_STYLE = (
     ".blogview_content td,.blogview_content th,.blogview_content blockquote"
     '{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo",'
     '"Malgun Gothic",sans-serif!important}'
-    f"{MOBILE_AD_SLOTS}{{min-height:{MOBILE_AD_RESERVE}}}</style>"
+    f"{MOBILE_AD_SLOTS}{{min-height:{MOBILE_AD_RESERVE}}}"
+    f"{MOBILE_AD_WRAP_ABOVE}{{display:block!important}}"
+    f"{MOBILE_AD_NAVER_FALLBACK}{{min-height:calc({MOBILE_AD_RESERVE} + 80px)}}</style>"
 )
 _LEADING_HEAD = re.compile(r"\s*<head\b[^>]*>.*?</head>", re.IGNORECASE | re.DOTALL)
 

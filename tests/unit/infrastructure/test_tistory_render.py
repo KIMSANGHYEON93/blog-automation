@@ -7,7 +7,9 @@ from src.domain.entities.post import Post
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.html_transformer import (
+    MOBILE_AD_NAVER_FALLBACK,
     MOBILE_AD_SLOTS,
+    MOBILE_AD_WRAP_ABOVE,
     MOBILE_SYSTEM_FONT_STYLE,
     RUM_SNIPPET,
     append_faq_schema,
@@ -158,8 +160,12 @@ def _reserved(soup) -> list:
 def test_글꼴_규칙은_31_그대로이고_광고_예약은_화면_폭_높이로_같은_블록에_있다():
     # 채워진 반응형 광고는 높이 = 화면 폭(360·390·412 실측, backups/lcp719_s45/MIDAD_FINDINGS.md).
     # 300px 예약은 60~112px 모자라 채워질 때 본문을 밀었다. 430px(큰 폰) 위는 측정이 없어 막는다.
+    # 미채움이어도 칸을 지킨다(#4 칸 고정): 위 래퍼는 숨김을 이기고,
+    # 인벤토리 칸은 네이버 대체 광고가 물려받는다.
     assert (
-        f"<style>{FONT_RULE_31}{MOBILE_AD_SLOTS}{{min-height:min(100vw,430px)}}</style>"
+        f"<style>{FONT_RULE_31}{MOBILE_AD_SLOTS}{{min-height:min(100vw,430px)}}"
+        f"{MOBILE_AD_WRAP_ABOVE}{{display:block!important}}"
+        f"{MOBILE_AD_NAVER_FALLBACK}{{min-height:calc(min(100vw,430px) + 80px)}}</style>"
     ) == MOBILE_SYSTEM_FONT_STYLE
     assert MOBILE_SYSTEM_FONT_STYLE.count("<style>") == 1
     assert all(s.startswith(".mobile-article>") for s in MOBILE_AD_SLOTS.split(","))
@@ -233,3 +239,43 @@ def test_head가_없으면_맨_앞에_head가_있으면_그_뒤에_넣는다():
 def test_네이버_본문에는_글꼴_style을_넣지_않는다():
     html = build_naver_html(BODY)
     assert MOBILE_SYSTEM_FONT_STYLE not in html and "<style" not in html
+
+
+# --- #4 칸 고정: 광고가 비어도 본문 위 칸이 접히지 않는다 ---------------------------------------
+# 티스토리 /m/ index.css가 접는다:
+#   .revenue_unit_wrap:has(ins[data-ad-status=unfilled]){display:none}
+#   ins.adsbygoogle[data-ad-status=unfilled]{display:none!important}
+# 인벤토리 ins가 비면 티스토리 JS가 바로 뒤 NaverAd에 네이버 대체 광고를 그린다
+# (배치 A에서는 본문 위).
+# 헤드리스 412폭 미채움 CLS: 배치 A 0.99 → 0, 배치 B 0.40 → 0.
+
+
+def _unfilled(soup):
+    for ins in soup.select("ins.adsbygoogle"):
+        ins["data-ad-status"] = "unfilled"
+    return soup
+
+
+def test_숨김을_이기는_규칙은_본문_위_래퍼에만_걸린다():
+    for name in ("tistory_m717_ad_slots.html", "tistory_m719_ad_slots.html"):
+        soup = _unfilled(_soup(name))
+        content = soup.select_one(".blogview_content")
+        kept = soup.select(MOBILE_AD_WRAP_ABOVE)
+        assert len(kept) == 1 and kept[0] in content.find_previous_siblings()
+        assert all("revenue_unit_wrap" in el["class"] for el in kept)  # ins는 숨김 그대로
+
+
+def test_인벤토리가_비면_본문_위_네이버_대체_광고가_그_칸을_물려받는다():
+    soup = _soup("tistory_m717_ad_slots.html")  # 배치 A: ins → NaverAd → wrap → 본문
+    assert soup.select(MOBILE_AD_NAVER_FALLBACK) == []  # 채워지기 전·채워졌을 때는 예약 없음
+    naver = _unfilled(soup).select(MOBILE_AD_NAVER_FALLBACK)
+    assert [el.get("data-react-app") for el in naver] == ["NaverAd"]
+
+
+def test_배치_B에서는_본문_뒤_네이버_대체_광고를_잡지_않는다():
+    assert _unfilled(_soup("tistory_m719_ad_slots.html")).select(MOBILE_AD_NAVER_FALLBACK) == []
+
+
+def test_데스크톱_스킨은_칸_고정_규칙에도_걸리지_않는다():
+    soup = _unfilled(_soup("tistory_d717_ad_slots.html"))
+    assert soup.select(MOBILE_AD_WRAP_ABOVE) == [] and soup.select(MOBILE_AD_NAVER_FALLBACK) == []

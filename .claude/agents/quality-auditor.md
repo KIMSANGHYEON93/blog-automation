@@ -54,8 +54,8 @@ grep -n "def mark_publishing\|def mark_published\|def mark_failed\|def reset_to_
 # Value Objects는 @dataclass(frozen=True) 사용
 grep -A1 "@dataclass" src/domain/value_objects/*.py
 
-# Use Cases는 execute() 메서드 보유
-grep -n "def execute" src/application/use_cases/*.py
+# Use Case 클래스는 XxxUseCase 접미사 + 생성자 DI (공개 메서드 이름은 execute 외에도 edit·register 등 다양함)
+grep -n "^class .*UseCase" src/application/use_cases/*.py
 
 # Repository 파일명은 *_repo.py 패턴
 ls src/infrastructure/persistence/*repo*.py 2>/dev/null

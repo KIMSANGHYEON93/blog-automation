@@ -54,6 +54,20 @@ def test_스크립트_안에는_엔티티로_바뀔_문자가_없다():
     assert RUM_SNIPPET.count("</script>") == 1
 
 
+# gtag가 이벤트 매개변수에서 가로채 ep.* 로 보내지 않는 이름(gtag 설정 필드). 실측(#9, 2026-12-04):
+# page_path:'/m/PPX' → dp=/m/PPX(ep.page_path 없음), rum_path → ep.rum_path.
+# GA4 맞춤 차원은 ep.* 만 받는다.
+GTAG_FIELDS = ("page_path", "page_location", "page_title", "page_referrer", "page_hostname",
+               "user_id", "send_to", "send_page_view", "language", "screen_resolution")
+
+
+def test_이벤트_매개변수에는_gtag가_가로채는_이름이_없다():
+    params = re.search(r"w\.gtag\('event',m\.name,\{(.*?)\}\);", SCRIPT_BODY).group(1)
+    names = re.findall(r"(?:^|,)([a-z_]+):", params)
+    assert names[:4] == ["metric_value", "metric_delta", "metric_id", "metric_rating"]
+    assert "rum_path" in names and not set(names) & set(GTAG_FIELDS)
+
+
 # --- 스크립트 동작: node에서 가짜 window/document로 실행 -----------------------------------
 
 NODE = shutil.which("node")
@@ -130,7 +144,7 @@ def test_모바일은_gtag가_없으면_한_번만_불러_config한다():
     ev = _events(r)
     assert [e[1] for e in ev] == ["LCP", "CLS", "INP", "TTFB"]
     assert ev[0][2] == {"metric_value": 1, "metric_delta": 1, "metric_id": "v5-x",
-                        "metric_rating": "good", "page_path": "/m/717",
+                        "metric_rating": "good", "rum_path": "/m/717",
                         "rum_device": "mobile_web", "non_interaction": True}
 
 

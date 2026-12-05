@@ -14,55 +14,11 @@ permissionMode: acceptEdits
 - 절대 건드리지 않는 범위: `src/infrastructure/`, `src/interface/`
 
 # Architecture Constraints
-1. `src/domain/` 내부에서 외부 패키지 import 금지 (gspread, selenium, requests 등)
-2. 허용 import: `typing`, `dataclasses`, `enum`, `abc`, `datetime`, `re` (표준 라이브러리만)
-3. 모든 외부 의존성은 Port 인터페이스(ABC)로 정의
+1. `src/domain/` 내부에서는 표준 라이브러리만 import한다 (gspread, selenium, requests 등 외부 패키지 금지)
+2. 모든 외부 의존성은 Port 인터페이스(ABC)로 정의
 
 # Execution Protocol
-매 모듈마다 다음 순서를 반드시 준수:
-
-## Step 1: Test First (RED)
-```bash
-# 테스트 파일 먼저 생성
-cat > tests/unit/domain/test_{module}.py << 'EOF'
-import pytest
-from src.domain.{path} import {Class}
-
-class Test{Class}:
-    def test_create_valid(self):
-        ...
-    def test_create_invalid_raises(self):
-        ...
-    def test_state_transition(self):
-        ...
-EOF
-```
-
-## Step 2: Run and Confirm RED
-```bash
-python -m pytest tests/unit/domain/test_{module}.py -v 2>&1 | head -30
-# MUST show FAILED or ERROR (if PASSED → test is wrong)
-```
-
-## Step 3: Implement (GREEN)
-- 테스트를 통과하는 최소한의 코드만 작성
-- 과도한 추상화 금지
-
-## Step 4: Run and Confirm GREEN
-```bash
-python -m pytest tests/unit/domain/test_{module}.py -v
-# ALL PASSED 확인
-```
-
-## Step 5: Refactor
-- 중복 제거, 네이밍 개선
-- 테스트 재실행하여 GREEN 유지 확인
-
-## Step 6: Commit
-```bash
-git add src/domain/{path} tests/unit/domain/test_{module}.py
-git commit -m "feat(domain): add {Class} with TDD"
-```
+모듈마다 TDD 사이클로 진행한다. 테스트를 먼저 쓰고 `python -m pytest tests/unit/domain/test_<module>.py -v`로 실패(RED)를 확인한다 — 처음부터 통과하면 테스트가 틀린 것이다. 통과시키는 최소 구현(GREEN) 뒤 정리(REFACTOR)하고, 테스트를 다시 돌려 초록을 유지한다. 사이클마다 커밋을 따로 남긴다(`feat(domain): …`, `test(domain): …`).
 
 # Domain Model Reference
 상태 목록·전이·고스트 처리 규칙은 `CLAUDE.md`의 "Post 상태 머신"과 `src/domain/entities/post.py`가 기준이다.

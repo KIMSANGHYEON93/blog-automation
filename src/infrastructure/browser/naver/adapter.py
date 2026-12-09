@@ -150,7 +150,7 @@ class NaverBrowserAdapter(BrowserPort):
             editor.open_update_editor(self._sb, self._blog_id, log_no)
             editor.replace_title(self._sb, title)
             editor.clear_body(self._sb)
-            self._paste_sections(post.keyword, markdown, title)
+            self._paste_sections(post, markdown, title)
             if self._draft_only:
                 return PublishResult.fail("수정 시험만 함 — 저장하지 않아 기존 글은 그대로")
             filled = editor.body_text_length(self._sb)
@@ -172,7 +172,7 @@ class NaverBrowserAdapter(BrowserPort):
         markdown = content.body_markdown or ""
         editor.open_editor(self._sb, self._blog_id)
         editor.fill_title(self._sb, content.title_or_fallback(post.keyword))
-        self._paste_sections(post.keyword, markdown, content.title_or_fallback(post.keyword))
+        self._paste_sections(post, markdown, content.title_or_fallback(post.keyword))
         if self._draft_only:
             editor.save_draft(self._sb)
             return PublishResult.fail(DRAFT_ONLY_MESSAGE)
@@ -185,10 +185,10 @@ class NaverBrowserAdapter(BrowserPort):
         url = editor.publish(self._sb, tags, post.category)
         return PublishResult.ok(
             url=url, entry_id=parse_log_no(url),
-            warnings=tuple(self._inspect(url, post.category, len(tags), markdown)),
+            warnings=tuple(self._inspect(url, post, len(tags), markdown)),
         )
 
-    def _inspect(self, url: str, category: str, tag_count: int, markdown: str) -> list[str]:
+    def _inspect(self, url: str, post: Post, tag_count: int, markdown: str) -> list[str]:
         """발행된 글을 열어 점검한다. 점검이 실패해도 발행 결과는 바꾸지 않는다."""
         try:
             stats = editor.collect_post_stats(self._sb, url)
@@ -197,20 +197,28 @@ class NaverBrowserAdapter(BrowserPort):
             return [f"발행 후 점검을 하지 못함: {e}"]
         headings = sum(1 for heading, _ in split_sections(markdown) if heading)
         warnings = check_published(
-            stats, category=category, tag_count=tag_count, heading_count=headings,
-            max_images=(MAX_IMAGES if self._image_fn else 0)
+            stats, category=post.category, tag_count=tag_count, heading_count=headings,
+            max_images=self._ai_image_limit(post)
             + len(PHOTO_LINE.findall(markdown)),  # 직접 올린 사진은 상한과 따로
         )
         for warning in warnings:
             logger.warning(f"발행 후 점검: {warning} — {url}")
         return warnings
 
-    def _paste_sections(self, keyword: str, markdown: str, title: str) -> None:
+    def _ai_image_limit(self, post: Post) -> int:
+        """이 글에 만들 AI 사진 자리 수. 템빨 글 등은 0(photo_policy).
+
+        직접 올린 사진은 이 수와 따로 붙는다.
+        """
+        return MAX_IMAGES if self._image_fn and post.allows_ai_photos else 0
+
+    def _paste_sections(self, post: Post, markdown: str, title: str) -> None:
         """대표 사진 → 도입부 → (소제목 → 사진 → 본문)… 순서로 커서 뒤에 이어 붙인다."""
+        keyword = post.keyword
         editor.focus_body(self._sb)
         self.images_uploaded = 0
         first_image = True
-        for kind, value in layout_blocks(markdown, MAX_IMAGES):
+        for kind, value in layout_blocks(markdown, self._ai_image_limit(post)):
             if kind == "text":
                 editor.paste_html(self._sb, build_naver_html(value), value)
                 continue

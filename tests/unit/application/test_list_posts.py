@@ -154,3 +154,12 @@ class TestPaging:
         assert [s.keyword for s in uc.execute(PostQuery()).items] == ["스냅샷 글"]
         assert snapshot_calls == [1]
         assert uc.get(2).keyword == "글 2"  # 상세·발행 판단은 늘 최신 시트로
+
+
+def test_목록_요약은_AI_사진_여부를_콘텐츠유형에서_가져온다():
+    repo = InMemoryPostRepository([
+        _post(2, "템빨 쿠폰", content_type="템빨"), _post(3, "Kafka 입문"),
+    ])
+    by_row = {s.row_index: s for s in ListPostsUseCase(repo).execute(PostQuery()).items}
+    assert by_row[2].content_type == "템빨" and not by_row[2].ai_photos
+    assert by_row[3].ai_photos

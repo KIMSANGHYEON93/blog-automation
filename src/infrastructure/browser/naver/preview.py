@@ -21,11 +21,12 @@ _TAGS = [
 _ATTRS = {"a": ["href"], "p": ["class"], "div": ["class"]}
 
 
-def build_preview_html(keyword: str, markdown: str) -> str:
+def build_preview_html(keyword: str, markdown: str, ai_photos: bool = True) -> str:
+    """ai_photos=False(템빨 글 등)면 발행처럼 AI 사진 자리를 그리지 않는다."""
     parts = []
     photos: list[str] = []  # 직접 올린 사진 — bleach가 data URI를 지우므로 정리 뒤에 넣는다
     first_image = True
-    for kind, value in layout_blocks(markdown, MAX_IMAGES):
+    for kind, value in layout_blocks(markdown, MAX_IMAGES if ai_photos else 0):
         if kind == "photo":
             parts.append(f"<p>NAVERPHOTO{len(photos)}</p>")
             photos.append(preview_photo_tag(value)

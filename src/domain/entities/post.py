@@ -8,6 +8,7 @@ from datetime import datetime
 from src.domain.exceptions import InvalidStatusTransitionError
 from src.domain.services.experience_note import EXPERIENCE_PLACEHOLDER
 from src.domain.services.photo_markers import CAPTURE_CAPTION, strip_photo_markers
+from src.domain.services.photo_policy import allows_ai_photos, allows_doc_captures
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 
@@ -60,6 +61,17 @@ class Post:
     verified_body_hash: str = ""
     approved_body_hash: str = ""  # 관리자가 '검수 승인'을 누른 본문의 지문 (명시적 기록)
     verification_note: str = ""  # 검증 LLM 의견 + 틀렸다고 본 문장 — 화면 표시용, 저장하지 않음
+    content_type: str = ""  # 시트 D열 콘텐츠유형 — 읽기만 한다(n8n 프롬프트 분기·사진 규칙)
+
+    @property
+    def allows_ai_photos(self) -> bool:
+        """AI 사진을 만들어 붙여도 되는 글인지(photo_policy). 직접 올린 사진과는 무관하다."""
+        return allows_ai_photos(self.content_type)
+
+    @property
+    def allows_doc_captures(self) -> bool:
+        """대시보드 '공식 문서 캡처 넣기'를 써도 되는 글인지(photo_policy)."""
+        return allows_doc_captures(self.content_type)
 
     def mark_publishing(self) -> None:
         """PENDING → PUBLISHING (only from PENDING)."""

@@ -70,9 +70,17 @@ class PublishApprovedPostUseCase:
         self._notify(target, result, self._still_approved(target.row_index))
         return result
 
-    def _still_approved(self, row_index: int) -> bool:
-        """발행 뒤 승인이 남았는지 — 알림 문구는 실제 상태를 따른다(플랫폼 한도는 남긴다)."""
-        post = next((p for p in self._repo.find_all() if p.row_index == row_index), None)
+    def _still_approved(self, row_index: int) -> bool | None:
+        """발행 뒤 승인이 남았는지 — 알림 문구는 실제 상태를 따른다(플랫폼 한도는 남긴다).
+
+        시트를 다시 읽지 못하면 None(모름). 발행 결과 알림이 재조회 실패에 묻히면 안 된다.
+        """
+        try:
+            posts = self._repo.find_all()
+        except Exception:
+            logger.exception(f"자동 발행 뒤 승인 상태 재조회 실패: row={row_index}")
+            return None
+        post = next((p for p in posts if p.row_index == row_index), None)
         return post is not None and post.is_auto_publish_approved()
 
     def _warn_blocked(self, post: Post) -> None:
@@ -83,7 +91,9 @@ class PublishApprovedPostUseCase:
             "WARNING",
         )
 
-    def _notify(self, post: Post, result: ManualPublishResult, still_approved: bool) -> None:
+    def _notify(
+        self, post: Post, result: ManualPublishResult, still_approved: bool | None,
+    ) -> None:
         where = f"{result.row_index}행 '{post.keyword}'"
         if result.outcome is ManualPublishOutcome.PUBLISHED:
             self._send(f"{where} 발행 완료 — {result.message}\n{result.url}", "INFO")
@@ -97,6 +107,12 @@ class PublishApprovedPostUseCase:
             )
         elif result.outcome is ManualPublishOutcome.REJECTED:
             self._send(f"{where} 건너뜀: {result.message} — 다음 실행 때 다시 시도", "WARNING")
+        elif still_approved is None:  # 재조회 실패 — 승인이 남았는지 단정하지 않는다
+            self._send(
+                f"{where} 실패: {result.message} — 승인 상태 확인 실패(시트 재조회 오류),"
+                " 대시보드에서 확인",
+                "ERROR",
+            )
         elif still_approved:  # 플랫폼 일일 한도 등 — 확실히 안 올라갔고 발행대기로 돌아갔다
             self._send(f"{where} 실패: {result.message} — 승인 유지, 다음 실행 때 다시 시도",
                        "WARNING")

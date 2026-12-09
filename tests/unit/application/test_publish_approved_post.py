@@ -220,3 +220,66 @@ class TestPlatformLimit:
         assert result is not None and result.outcome == ManualPublishOutcome.FAILED
         assert post.auto_publish_approval == ""
         assert "승인 해제" in notifier.sent[-1][0]
+
+
+class _FlakyRereadRepo(InMemoryPostRepository):
+    """발행이 끝난 뒤의 재조회(알림 문구용)만 실패하는 시트 — 네트워크·쿼터 오류 흉내."""
+
+    def __init__(self, posts):
+        super().__init__(posts)
+        self.broken = False
+
+    def find_all(self):
+        if self.broken:
+            raise ConnectionError("sheets 429")
+        return super().find_all()
+
+
+def _run_with_broken_reread(post: Post, browser: NoReloginBrowser):
+    repo = _FlakyRereadRepo([post])
+    notifier = RecordingNotifier()
+    selected = PublishSelectedPostUseCase(
+        repo=repo, browser=browser, enricher=InternalLinkEnricher(InternalLinkService()),
+        quota=QuotaManager(daily_limit=1), lock=FakeLock(),
+    )
+
+    class BreaksAfterPublish:
+        def execute(self, row_index: int, require_auto_publish_approval: bool = False):
+            result = selected.execute(row_index, require_auto_publish_approval)
+            repo.broken = True
+            return result
+
+    result = PublishApprovedPostUseCase(
+        repo, BreaksAfterPublish(), notifier,  # type: ignore[arg-type]
+    ).execute()
+    return result, notifier
+
+
+class TestRereadFailure:
+    """qa 비차단 지적(#18): 발행 뒤 재조회가 예외면 알림이 통째로 빠졌다."""
+
+    def test_발행_성공_뒤_재조회가_실패해도_성공_알림은_나가고_예외는_로그에_남는다(self, caplog):
+        post = _approved(2, "OAuth 개념", datetime(2026, 12, 9, 8))
+
+        with caplog.at_level("WARNING"):
+            result, notifier = _run_with_broken_reread(post, NoReloginBrowser())
+
+        assert result is not None and result.outcome == ManualPublishOutcome.PUBLISHED
+        assert len(notifier.sent) == 1
+        message, level = notifier.sent[0]
+        assert level == "INFO" and URL in message
+        assert "ConnectionError" in caplog.text and "sheets 429" in caplog.text
+
+    def test_발행_실패_뒤_재조회가_실패하면_승인_상태를_모른다고_알린다(self, caplog):
+        post = _approved(2, "OAuth 개념", datetime(2026, 12, 9, 8))
+        browser = NoReloginBrowser(publish_error="에디터 본문 붙여넣기 실패")
+
+        with caplog.at_level("WARNING"):
+            result, notifier = _run_with_broken_reread(post, browser)
+
+        assert result is not None and result.outcome == ManualPublishOutcome.FAILED
+        message, level = notifier.sent[-1]
+        assert level == "ERROR" and "에디터 본문 붙여넣기 실패" in message
+        assert "승인 상태 확인 실패" in message
+        assert "승인 해제" not in message and "승인 유지" not in message
+        assert "ConnectionError" in caplog.text

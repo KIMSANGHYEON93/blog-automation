@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 LOGIN_FAILED = "로그인 실패"
 # 잠금(.pipeline_b.lock)은 자동 실행과 대시보드 두 탭(발행·수정·다시 로그인)이 함께 쓴다.
 # 누가 쥐었는지는 알 수 없으니 자동 실행으로 단정하지 않는다(#40)
+# 자동 발행(#16)이 잠금 안에서 다시 읽은 글의 승인을 확인하지 못했을 때
+NOT_APPROVED_MESSAGE = "자동 발행 승인 없음 (승인 취소 또는 승인 뒤 본문 변경)"
 LOCK_BUSY_MESSAGE = (
     "다른 작업(자동 실행 또는 다른 탭의 발행·로그인)이 진행 중 — 끝난 뒤 다시 시도하세요"
 )
@@ -85,21 +87,29 @@ class PublishSelectedPostUseCase:
         self._quota = quota
         self._lock = lock
 
-    def execute(self, row_index: int) -> ManualPublishResult:
+    def execute(
+        self, row_index: int, require_auto_publish_approval: bool = False,
+    ) -> ManualPublishResult:
+        """require_auto_publish_approval: 자동 발행(#16) — 잠금 안에서 다시 읽은 글이
+        지금도 승인 상태일 때만 발행한다(선택 뒤 대시보드에서 취소·편집했을 수 있다)."""
         # 잠금을 먼저 잡고 시트를 읽는다 — 잠금 전에 읽은 상태·쿼터·중복 판단은 그 사이
         # 자동 실행이 바꿨을 수 있다(오래된 판단으로 발행하지 않기)
         if not self._lock.acquire():
             return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
-            return self._execute_locked(row_index)
+            return self._execute_locked(row_index, require_auto_publish_approval)
         finally:
             self._lock.release()
 
-    def _execute_locked(self, row_index: int) -> ManualPublishResult:
+    def _execute_locked(
+        self, row_index: int, require_auto_publish_approval: bool,
+    ) -> ManualPublishResult:
         all_posts = self._repo.find_all()
         post = next((p for p in all_posts if p.row_index == row_index), None)
         if post is None:
             return ManualPublishResult.rejected(row_index, f"{row_index}행 게시물을 찾을 수 없음")
+        if require_auto_publish_approval and not post.is_auto_publish_approved():
+            return ManualPublishResult.rejected(row_index, NOT_APPROVED_MESSAGE)
 
         blockers = publish_blockers(post)
         if blockers:

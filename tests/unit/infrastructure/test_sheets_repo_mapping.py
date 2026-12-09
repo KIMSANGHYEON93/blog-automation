@@ -124,3 +124,41 @@ def test_D열_콘텐츠유형을_읽는다():
     post = _repo(FakeSheet())._row_to_post(_row(content_type="템빨"), 5)
     assert post.content_type == "템빨"
     assert not post.allows_ai_photos
+
+
+def test_자동_발행_승인은_AN열에_저장하고_읽는다():
+    sheet = FakeSheet()
+    post = Post(row_index=5, keyword="k", auto_publish_approval="abcd|2026-12-09T16:30:05")
+    _repo(sheet).save(post)
+    assert sheet.cells[(5, 40)] == "abcd|2026-12-09T16:30:05"  # AN = 40번째 열
+    back = _repo(sheet)._row_to_post(sheet.row(5), 5)
+    assert back.auto_publish_approval == "abcd|2026-12-09T16:30:05"
+
+
+def test_AN열이_없는_시트는_미승인으로_읽고_쓰지도_않는다():
+    old_row = _row(status="발행대기")[: COL["approved_body_hash"]]  # A~AM까지만
+    assert _repo(FakeSheet())._row_to_post(old_row, 5).auto_publish_approval == ""
+    sheet = FakeSheet(col_count=COL["approved_body_hash"])  # AN 머리글을 아직 안 넣은 격자
+    _repo(sheet).save(Post(row_index=5, keyword="k", auto_publish_approval="x|y"))
+    assert (5, 40) not in sheet.cells
+
+
+def test_키워드_등록은_빈_뒤쪽_열을_보내지_않는다():
+    """AN열(#16)을 더해도 머리글이 AM까지인 탭에 등록 행이 격자를 넘지 않게 한다."""
+    class AppendSheet:
+        appended: list[str] = []
+
+        def get_all_values(self):
+            return [["헤더"]]
+
+        def append_row(self, row, value_input_option=None):
+            AppendSheet.appended = row
+
+    repo = GoogleSheetsPostRepository.__new__(GoogleSheetsPostRepository)
+    repo._sheet = AppendSheet()
+    repo._header_row = 1
+
+    repo.add_keyword_row("OAuth 개념")
+
+    assert len(AppendSheet.appended) == COL["created_at"]
+    assert AppendSheet.appended[COL["keyword"] - 1] == "OAuth 개념"

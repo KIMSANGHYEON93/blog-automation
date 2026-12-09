@@ -247,3 +247,44 @@ def test_카카오_재로그인_예외도_화면에는_형식만_로그에는_�
     assert "kakao 실패" not in result.message and "AIzaSECRETVALUE123" not in result.message
     assert browser.stopped and lock.released
     assert "kakao 실패" in caplog.text and "AIzaSECRETVALUE123" not in caplog.text
+
+
+class TestAutoPublishExitCode:
+    """launchd 자동 발행(#16) 종료 코드 — 헬스 체크가 0이 아닌 종료를 이상으로 본다."""
+
+    @pytest.mark.parametrize("outcome, code", [
+        (ManualPublishOutcome.PUBLISHED, 0),
+        (ManualPublishOutcome.REJECTED, 0),  # 잠금·한도 — 알림은 이미 갔고 다음 실행 때 재시도
+        (ManualPublishOutcome.FAILED, 1),    # 로그인 만료·발행 실패 — 이상으로 드러낸다
+    ])
+    def test_결과별_종료_코드(self, outcome, code):
+        from src.interface.web.platform import auto_publish_exit_code
+
+        assert auto_publish_exit_code(ManualPublishResult(outcome, 2, "m")) == code
+
+    def test_대상이_없으면_0(self):
+        from src.interface.web.platform import auto_publish_exit_code
+
+        assert auto_publish_exit_code(None) == 0
+
+    def test_자동_발행_시각은_자동_실행_목록에_있다(self):
+        from src.interface.web.app import AUTOMATION_TIMES
+        from src.interface.web.platform import NAVER_AUTO_PUBLISH_TIME
+
+        assert NAVER_AUTO_PUBLISH_TIME in AUTOMATION_TIMES
+
+
+def test_자동_발행_plist_시각이_코드와_같다():
+    import plistlib
+
+    from src.interface.web.platform import NAVER_AUTO_PUBLISH_TIME
+
+    root = Path(__file__).resolve().parents[3]
+    with open(root / "scripts" / "com.blog-automation.naver-publish.plist", "rb") as f:
+        plist = plistlib.load(f)
+    at = plist["StartCalendarInterval"]
+    assert (at["Hour"], at["Minute"]) == (
+        NAVER_AUTO_PUBLISH_TIME.hour, NAVER_AUTO_PUBLISH_TIME.minute,
+    )
+    assert plist["ProgramArguments"][-1] == "publish-approved"
+    assert not any("run_pipeline_b" in arg for arg in plist["ProgramArguments"])

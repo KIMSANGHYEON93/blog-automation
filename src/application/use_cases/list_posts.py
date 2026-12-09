@@ -48,6 +48,7 @@ class PostSummary:
     verification_note: str = ""  # 검증 LLM 의견 — 65점이면 무엇을 고칠지
     reference_urls: tuple[str, ...] = ()  # 참고자료(시트 O열) — 공식 문서 캡처가 여는 주소
     content_type: str = ""  # 시트 D열 — 템빨 글은 AI 사진 없이 발행(미리보기도 같게)
+    auto_publish_approved_at: str = ""  # 자동 발행 승인 시각(#16) — 비면 미승인·무효
 
     @property
     def ai_photos(self) -> bool:
@@ -91,6 +92,10 @@ class PostSummary:
         return self.status in statuses and not self.published_url
 
     @property
+    def auto_publish_approved(self) -> bool:
+        return bool(self.auto_publish_approved_at)
+
+    @property
     def can_archive(self) -> bool:
         return self.status == PostStatus.PENDING
 
@@ -128,7 +133,14 @@ def summarize(post: Post) -> PostSummary:
         verification_note=post.verification_note,
         reference_urls=tuple(content.reference_urls()) if content else (),
         content_type=post.content_type,
+        auto_publish_approved_at=_approved_at_label(post),
     )
+
+
+def _approved_at_label(post: Post) -> str:
+    """유효한 자동 발행 승인만 시각으로 — 본문이 바뀐 승인은 화면에서도 승인으로 보이지 않게."""
+    at = post.auto_publish_approved_at() if post.is_auto_publish_approved() else None
+    return at.strftime("%m.%d %H:%M") if at else ""
 
 
 def _matches(post: Post, query: PostQuery) -> bool:

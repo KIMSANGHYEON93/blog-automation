@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime
 
 from src.domain.entities.post import Post
 from src.domain.exceptions import InvalidStatusTransitionError
@@ -38,6 +39,16 @@ class DocCaptureNotAllowedError(Exception):
     """템빨 글처럼 공식 문서 캡처가 금지된 유형(photo_policy)."""
 
 
+class AutoPublishNotSavedError(Exception):
+    """자동 발행 승인을 썼지만 다시 읽으니 없다 — 시트에 AN열(발행승인지문)이 없을 때(#16)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "승인을 저장하지 못했습니다 — 시트 naver_calendar 탭에 AN열 '발행승인지문' 머리글이 "
+            "없습니다. AN1에 머리글을 추가한 뒤 다시 승인하세요."
+        )
+
+
 class EditPostUseCase:
     def __init__(self, repo: PostRepository):
         self._repo = repo
@@ -69,6 +80,21 @@ class EditPostUseCase:
         post.approve_current_body()
         self._repo.save(post)
         return post
+
+    def approve_auto_publish(self, row_index: int, now: datetime) -> Post:
+        """'자동 발행 승인'(#16). 발행 불가 사유가 있으면 AutoPublishNotAllowedError(저장 안 함).
+
+        시트 격자에 AN열이 없으면 저장소가 그 열 쓰기를 조용히 건너뛴다 — 다시 읽어 실제로
+        기록됐는지 확인하고, 없으면 AutoPublishNotSavedError로 알린다.
+        """
+        self._transition(row_index, lambda post: post.approve_for_auto_publish(now))
+        saved = self._find(row_index)
+        if saved is None or not saved.is_auto_publish_approved():
+            raise AutoPublishNotSavedError()
+        return saved
+
+    def revoke_auto_publish(self, row_index: int) -> Post:
+        return self._transition(row_index, lambda post: post.revoke_auto_publish())
 
     def add_photo(self, row_index: int, filename: str) -> Post:
         """올린 사진 표시를 본문에 넣는다. 저장 규칙(상태 검사·수정대기 전환)은 edit와 같다."""

@@ -185,6 +185,7 @@ class GoogleSheetsPostRepository(PostRepository):
             next_retry_at=parse_sheet_datetime(get("next_retry_at")),
             verified_body_hash=get("verified_body_hash").strip(),
             approved_body_hash=get("approved_body_hash").strip(),
+            auto_publish_approval=get("auto_publish_approval").strip(),
         )
 
         raw_links = get("internal_links")
@@ -288,6 +289,7 @@ class GoogleSheetsPostRepository(PostRepository):
             COL["next_retry_at"]: _format_dt(post.next_retry_at),
             COL["verified_body_hash"]: post.verified_body_hash,
             COL["approved_body_hash"]: post.approved_body_hash,
+            COL["auto_publish_approval"]: post.auto_publish_approval,
         }
         if post.published_at:  # 최초 발행일 — 수정 발행은 바꾸지 않는다(Post.mark_revised)
             updates[COL["published_at"]] = _format_dt(post.published_at)
@@ -367,6 +369,8 @@ class GoogleSheetsPostRepository(PostRepository):
         row_data[COL["status"] - 1] = STATUS_WAITING
         row_data[COL["created_at"] - 1] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        self._sheet.append_row(row_data, value_input_option=ValueInputOption.raw)
+        # 뒤쪽 빈 열은 보내지 않는다 — 새 열(AN 등)을 머리글에 아직 안 넣은 탭의 격자를 넘지 않게
+        last = max(i for i, value in enumerate(row_data) if value) + 1
+        self._sheet.append_row(row_data[:last], value_input_option=ValueInputOption.raw)
         logger.info(f"키워드 등록: row={new_row_index}, keyword={keyword}")
         return new_row_index

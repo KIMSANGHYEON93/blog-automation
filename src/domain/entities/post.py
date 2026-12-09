@@ -5,7 +5,7 @@ import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from src.domain.exceptions import InvalidStatusTransitionError
+from src.domain.exceptions import AutoPublishNotAllowedError, InvalidStatusTransitionError
 from src.domain.services.experience_note import EXPERIENCE_PLACEHOLDER
 from src.domain.services.photo_markers import CAPTURE_CAPTION, strip_photo_markers
 from src.domain.services.photo_policy import allows_ai_photos, allows_doc_captures
@@ -62,6 +62,8 @@ class Post:
     approved_body_hash: str = ""  # 관리자가 '검수 승인'을 누른 본문의 지문 (명시적 기록)
     verification_note: str = ""  # 검증 LLM 의견 + 틀렸다고 본 문장 — 화면 표시용, 저장하지 않음
     content_type: str = ""  # 시트 D열 콘텐츠유형 — 읽기만 한다(n8n 프롬프트 분기·사진 규칙)
+    # 자동 발행 승인(#16, 시트 AN열 발행승인지문): "<본문 지문>|<승인 ISO 시각>". 비면 미승인
+    auto_publish_approval: str = ""
 
     @property
     def allows_ai_photos(self) -> bool:
@@ -84,6 +86,7 @@ class Post:
         self.status = PostStatus.PUBLISHED
         self.published_url = url
         self.published_at = datetime.now()
+        self.auto_publish_approval = ""  # 승인은 발행 1회분
         if entry_id:
             self.entry_id = entry_id
 
@@ -91,6 +94,7 @@ class Post:
         """PUBLISHING → FAILED with reason (truncated to 200 chars)."""
         self.status = PostStatus.FAILED
         self.error_message = reason[:200]
+        self.auto_publish_approval = ""  # 실패한 글은 사람이 다시 보고 승인해야 한다
 
     def reset_to_pending(self) -> None:
         """Ghost recovery: PUBLISHING → PENDING."""
@@ -144,6 +148,7 @@ class Post:
         self.error_message = ""
         self.verified_body_hash = ""  # n8n이 새 본문과 새 점수를 쓴다
         self.approved_body_hash = ""
+        self.auto_publish_approval = ""
 
     def publish_tags(self, max_tags: int = 5) -> list[str]:
         """발행에 쓸 태그. n8n이 tags를 빠뜨리면 태그 없이 발행되던 문제 때문에,
@@ -209,6 +214,7 @@ class Post:
         """발행을 시도했지만 결과를 모른다 — 발행실패로 두고 관리자 확인을 요구한다."""
         self.status = PostStatus.FAILED
         self.error_message = f"{PUBLISH_UNCONFIRMED}: {detail}"[:200]
+        self.auto_publish_approval = ""  # 올라갔을 수 있다 — 자동 재발행 금지
 
     def is_publish_unconfirmed(self) -> bool:
         return self.status == PostStatus.FAILED and PUBLISH_UNCONFIRMED in self.error_message
@@ -244,6 +250,38 @@ class Post:
     def approve_current_body(self) -> None:
         """관리자 수동 승인 — 지금 본문에만 유효하다. 점수는 바꾸지 않는다."""
         self.approved_body_hash = body_fingerprint(self._body())
+
+    def approve_for_auto_publish(self, now: datetime) -> None:
+        """자동 발행 승인(#16) — 지금 본문에만 유효하다. 발행을 막는 사유가 있으면 거부한다.
+
+        점수·검증 지문은 바꾸지 않는다: 승인은 게이트를 넘는 수단이 아니다.
+        """
+        blockers = self.publish_blockers()
+        if blockers:
+            raise AutoPublishNotAllowedError(blockers)
+        fingerprint = body_fingerprint(self._body())
+        self.auto_publish_approval = f"{fingerprint}|{now.isoformat(timespec='seconds')}"
+
+    def revoke_auto_publish(self) -> None:
+        self.auto_publish_approval = ""
+
+    def auto_publish_approved_at(self) -> datetime | None:
+        """승인 시각(먼저 승인된 글부터 발행). 값이 없거나 깨졌으면 None."""
+        _, _, stamp = self.auto_publish_approval.partition("|")
+        try:
+            return datetime.fromisoformat(stamp) if stamp else None
+        except ValueError:
+            return None
+
+    def is_auto_publish_approved(self) -> bool:
+        """발행대기 + 승인 지문이 지금 본문과 같고 승인 시각이 읽힐 때만 참."""
+        fingerprint, _, _ = self.auto_publish_approval.partition("|")
+        return (
+            self.status == PostStatus.PENDING
+            and bool(fingerprint)
+            and fingerprint == body_fingerprint(self._body())
+            and self.auto_publish_approved_at() is not None
+        )
 
     def verification_stale(self) -> bool:
         if not self.verified_body_hash:

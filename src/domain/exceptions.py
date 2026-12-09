@@ -54,3 +54,14 @@ class LoginBlockedError(LoginFailedError):
 
     다음 날 또는 사람이 로그인에 성공하면 풀린다.
     """
+
+
+class AutoPublishNotAllowedError(DomainError):
+    """발행을 막는 사유가 있는 글에 자동 발행 승인을 시도했다(#16).
+
+    [[직접 해 보니]] 미입력·품질 점수 미달 등 — 승인으로 게이트를 넘을 수 없다.
+    """
+
+    def __init__(self, blockers: list[str]):
+        self.blockers = list(blockers)
+        super().__init__("자동 발행 승인 불가: " + ", ".join(self.blockers))

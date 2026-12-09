@@ -8,6 +8,7 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import time
 from functools import partial
 from pathlib import Path
 
@@ -36,6 +37,9 @@ from src.infrastructure.notification.null_adapter import NullNotificationAdapter
 from src.infrastructure.notification.telegram_adapter import TelegramNotificationAdapter
 
 NAVER_DAILY_LIMIT = 1
+# 승인 글 자동 발행 시각(#16). launchd com.blog-automation.naver-publish와 app.AUTOMATION_TIMES에
+# 같은 값을 둔다 — 09:00 티스토리 발행(보통 09:10 끝)·10:00 수정과 20분 넘게 떨어진 시각
+NAVER_AUTO_PUBLISH_TIME = time(11, 0)
 PORTAL_NAME = "통합 블로그 포탈"  # 헤더·탭 제목·로그인 화면 이름 — 블로그 구분은 상단 탭이 한다
 
 logger = logging.getLogger(__name__)
@@ -209,3 +213,13 @@ def build_kakao_relogin(
         )
 
     return relogin
+
+
+def auto_publish_exit_code(result: ManualPublishResult | None) -> int:
+    """launchd 종료 코드: 실패(로그인 만료 포함)만 1 — 대상 없음·잠금·한도 거부는 0.
+
+    거부·실패는 모두 PublishApprovedPostUseCase가 이미 알렸다. 1은 헬스 체크용 신호다.
+    """
+    if result is not None and result.outcome is ManualPublishOutcome.FAILED:
+        return 1
+    return 0

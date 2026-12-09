@@ -29,6 +29,7 @@ from src.application.use_cases.generate_keywords_from_terms import (
     GenerateKeywordsFromTermsUseCase,
 )
 from src.application.use_cases.list_posts import ListPostsUseCase, PostSummary
+from src.application.use_cases.publish_approved_post import PublishApprovedPostUseCase
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
     ManualPublishResult,
@@ -82,7 +83,9 @@ from src.interface.web.password_reset import (
     reset_admin_password,
 )
 from src.interface.web.platform import (
+    NAVER_AUTO_PUBLISH_TIME,
     PlatformProfile,
+    auto_publish_exit_code,
     build_kakao_relogin,
     build_relogin,
     dashboard_url,
@@ -457,7 +460,39 @@ def _build_app(
         generate_schedule=(
             NAVER_GENERATE_SCHEDULE if profile.name == "naver" else TISTORY_GENERATE_SCHEDULE
         ),
+        # '자동 발행 승인' 버튼은 네이버만(#16) — launchd naver-publish가 이 시각에 발행한다
+        auto_publish_time=NAVER_AUTO_PUBLISH_TIME if profile.name == "naver" else None,
     )
+
+
+def _publish_approved() -> int:
+    """launchd com.blog-automation.naver-publish(11:00) — 승인된 네이버 글 1건 자동 발행(#16).
+
+    run_pipeline_b.sh를 거치지 않는다: 그 스크립트가 .pipeline_b.lock을 먼저 잡으면 아래
+    PublishSelectedPostUseCase가 같은 락을 못 잡아 늘 거부된다. 락은 use case가 직접 잡고,
+    브라우저는 use case의 finally에서 닫는다. 로그인은 저장된 세션 확인만 한다(relogin 없음).
+    """
+    config = Config.from_env()
+    config.validate_naver()
+    profile = resolve_platform("naver", config)
+    repo = GoogleSheetsPostRepository(
+        creds_path=config.google_creds, sheet_name=config.sheet_name,
+        worksheet=profile.worksheet,
+    )
+    selected = PublishSelectedPostUseCase(
+        repo=repo,
+        browser=make_browser(profile, config, PROJECT_ROOT, build_notification(), None),
+        enricher=InternalLinkEnricher(InternalLinkService()),
+        quota=QuotaManager(daily_limit=profile.daily_limit),
+        lock=DirectoryPipelineLock(LOCK_DIR),
+    )
+    result = PublishApprovedPostUseCase(
+        repo, selected, naver_notifier(config), dashboard_url(os.environ),
+    ).execute()
+    if result is not None:
+        logger.info(f"[naver] 자동 발행 결과: row={result.row_index} "
+                    f"{result.outcome.value} — {result.message}")
+    return auto_publish_exit_code(result)
 
 
 def _serve(platform: str) -> int:
@@ -489,7 +524,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="블로그 관리자 대시보드")
     parser.add_argument(
         "command", nargs="?", default="serve",
-        choices=["serve", "hub", "hash-password", "gen-secret", "reset-password"],
+        choices=["serve", "hub", "hash-password", "gen-secret", "reset-password",
+                 "publish-approved"],
     )
     parser.add_argument(
         "--platform", default="tistory", choices=["tistory", "naver"],
@@ -508,6 +544,8 @@ def main() -> int:
     setup_logging(str(LOG_FILE))
     if args.command == "hub":
         return _serve_hub()
+    if args.command == "publish-approved":
+        return _publish_approved()
     return _serve(args.platform)
 
 

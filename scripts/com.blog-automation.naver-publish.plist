@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 네이버 승인 글 자동 발행(#16) — 매일 11:00, 승인된 글 중 가장 먼저 승인된 1건.
+     run_pipeline_b.sh를 거치지 않는다(그 스크립트가 .pipeline_b.lock을 먼저 잡으면 발행이 늘
+     거부된다). 락은 파이썬이 직접 잡는다. 시각을 바꾸면 platform.NAVER_AUTO_PUBLISH_TIME과
+     app.AUTOMATION_TIMES도 같이 바꿀 것. 설치(사용자 승인 후):
+     cp scripts/com.blog-automation.naver-publish.plist ~/Library/LaunchAgents/
+     launchctl load ~/Library/LaunchAgents/com.blog-automation.naver-publish.plist
+     되돌리기: launchctl unload ~/Library/LaunchAgents/com.blog-automation.naver-publish.plist -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.blog-automation.naver-publish</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/kimsanghyeon/GitHub/Core Web Vitals/blog-automation/.venv/bin/python</string>
+		<string>-m</string>
+		<string>src.interface.web</string>
+		<string>publish-approved</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/kimsanghyeon/GitHub/Core Web Vitals/blog-automation</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>11</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>StandardErrorPath</key>
+	<string>/Users/kimsanghyeon/GitHub/Core Web Vitals/blog-automation/logs/naver_publish.err</string>
+	<key>StandardOutPath</key>
+	<string>/Users/kimsanghyeon/GitHub/Core Web Vitals/blog-automation/logs/naver_publish.log</string>
+</dict>
+</plist>

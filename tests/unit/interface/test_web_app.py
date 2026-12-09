@@ -39,7 +39,7 @@ def _post(row, keyword, status=PostStatus.PENDING, body_len=3500):
 class Harness:
     def __init__(self, publish=None, allowed_hosts=None, now=NOON, revise=None, hub_tab=None,
                  preview=None, preview_raw=False, photo_store=None,
-                 doc_capture=None, generate=None):
+                 doc_capture=None, generate=None, auto_publish_time=None):
         self.published_rows: list[int] = []
         published = _post(4, "Kafka 입문", PostStatus.PUBLISHED)
         published.published_url = "https://blog.tistory.com/4"
@@ -76,6 +76,7 @@ class Harness:
             preview_raw=preview_raw,
             photo_store=photo_store,
             doc_capture=doc_capture,
+            auto_publish_time=auto_publish_time,
         )
         app.config["TESTING"] = True
         self.client = app.test_client()

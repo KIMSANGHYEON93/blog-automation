@@ -38,6 +38,7 @@ from src.domain.exceptions import InvalidStatusTransitionError
 from src.domain.services.secret_masking import mask_secrets
 from src.domain.value_objects.post_status import PostStatus
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
+from src.interface.web.auto_publish import register_auto_publish_routes
 from src.interface.web.cache import RefreshingCache
 from src.interface.web.experience import register_experience_route
 from src.interface.web.generation import N8N_TIMEOUT_SECONDS
@@ -52,8 +53,9 @@ SAFE_URL_SCHEMES = frozenset({"http", "https"})
 JOB_REFRESH_SECONDS = 3
 # .pipeline_b.lock을 잡는 launchd 실행 시각(run_pipeline_b.sh). 그 직전에 수동 발행이 락을 쥐고
 # 있으면 자동 실행이 [SKIP]으로 조용히 건너뛰어진다. launchd 시각을 바꾸면 여기도 바꿀 것
-AUTOMATION_TIMES = (time(0, 0), time(7, 30), time(8, 30), time(9, 0), time(10, 0), time(14, 0),
-                    time(14, 30))  # 07:30 = 네이버 세션 아침 점검(같은 락을 잡는다)
+AUTOMATION_TIMES = (time(0, 0), time(7, 30), time(8, 30), time(9, 0), time(10, 0), time(11, 0),
+                    time(14, 0), time(14, 30))
+# 07:30 = 네이버 세션 아침 점검, 11:00 = 네이버 승인 글 자동 발행(#16) — 둘 다 같은 락을 잡는다
 MAX_CAPTURE_URL = 500
 AUTOMATION_GUARD = timedelta(minutes=20)  # 네이버 발행(사진 5장) 소요 시간보다 넉넉하게
 SECURITY_HEADERS = {
@@ -165,6 +167,7 @@ def create_app(
     after_write: Callable[[], None] | None = None,  # 시트를 고친 POST 뒤 — 목록 캐시 비우기
     password_changer: PasswordChanger | None = None,  # 있으면 '비밀번호 변경' 화면(#35)
     generate_schedule: time | None = None,  # n8n 예약 생성 시각 — 근처의 '지금 생성'은 경고(#40)
+    auto_publish_time: time | None = None,  # 네이버 승인 글 자동 발행 시각(#16) — 있으면 승인 버튼
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
@@ -209,6 +212,8 @@ def create_app(
             _register_photo_route(app, edit_post, photo_store)
         if doc_capture is not None:
             _register_doc_capture_route(app, edit_post, doc_capture, clock)
+        if auto_publish_time is not None:
+            register_auto_publish_routes(app, edit_post, auto_publish_time, clock)
     _register_check_routes(app, list_posts, job_runner, preview, preview_raw, clock,
                            generate_schedule)
     if keywords is not None:

@@ -120,6 +120,21 @@
     {% endif %}
   </div>
   {% endif %}
+  {% if auto_publish_time and editing_enabled and post.status.name == 'PENDING' %}
+  {% if post.auto_publish_approved %}
+  <form method="post" action="{{ url_for('auto_revoke_post', row_index=post.row_index) }}" class="restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <p class="notice notice-info">자동 발행 승인됨({{ post.auto_publish_approved_at }}) — 매일 {{ auto_publish_time }}에 먼저 승인된 글부터 1건 발행하고 결과를 텔레그램으로 알립니다.</p>
+    <button type="submit">자동 발행 승인 취소</button>
+  </form>
+  {% elif post.can_publish %}
+  <form method="post" action="{{ url_for('auto_approve_post', row_index=post.row_index) }}" class="restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">자동 발행 승인</button>
+    <span class="sub">매일 {{ auto_publish_time }}에 기계가 발행합니다. 본문을 고치면 승인이 풀립니다.</span>
+  </form>
+  {% endif %}
+  {% endif %}
   {% if editing_enabled and post.needs_approval %}
   <form method="post" action="{{ url_for('approve_post', row_index=post.row_index) }}" class="restore">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

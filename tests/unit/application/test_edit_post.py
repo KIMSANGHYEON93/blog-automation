@@ -195,3 +195,61 @@ def test_템빨_글은_공식_문서_캡처를_거부하고_본문을_바꾸지_
         EditPostUseCase(repo).capture_targets(5)
     assert seen == []  # 브라우저로 찍지도 않는다
     assert _get(repo).content.body_markdown == "본문"
+
+
+class TestAutoPublishApproval:
+    """대시보드 '자동 발행 승인'(#16) — 발행 불가 사유가 있으면 거부, 점수는 그대로."""
+
+    NOW = __import__("datetime").datetime(2026, 12, 9, 16, 30)
+
+    def _ready_repo(self, body="## 본문\n" + "가" * 3000, score=92):
+        post = Post(row_index=5, keyword="감마", status=PostStatus.PENDING, quality_score=score,
+                    content=PostContent(title="t", body_markdown=body))
+        return InMemoryPostRepository([post])
+
+    def test_발행_가능한_글은_승인을_저장한다(self):
+        repo = self._ready_repo()
+        EditPostUseCase(repo).approve_auto_publish(5, self.NOW)
+        assert _get(repo).is_auto_publish_approved()
+
+    def test_품질_점수_미달은_거부하고_저장하지_않는다(self):
+        from src.domain.exceptions import AutoPublishNotAllowedError
+
+        repo = self._ready_repo(score=0)
+        with pytest.raises(AutoPublishNotAllowedError):
+            EditPostUseCase(repo).approve_auto_publish(5, self.NOW)
+        assert _get(repo).auto_publish_approval == "" and _get(repo).quality_score == 0
+
+    def test_없는_행은_편집_불가(self):
+        with pytest.raises(PostNotEditableError):
+            EditPostUseCase(self._ready_repo()).approve_auto_publish(9, self.NOW)
+
+    def test_승인_취소(self):
+        repo = self._ready_repo()
+        use_case = EditPostUseCase(repo)
+        use_case.approve_auto_publish(5, self.NOW)
+        use_case.revoke_auto_publish(5)
+        assert _get(repo).auto_publish_approval == ""
+
+
+class _DropsApprovalRepo(InMemoryPostRepository):
+    """AN열이 없는 시트처럼 — 저장해도 승인 값이 남지 않는다(다시 읽으면 빈 값)."""
+
+    def find_all(self):
+        from dataclasses import replace as copy_with
+
+        return [copy_with(p, auto_publish_approval="") for p in super().find_all()]
+
+
+def test_승인이_시트에_저장되지_않으면_거부한다():
+    """qa 반려(#16): 격자가 39열이면 AN열 쓰기를 건너뛰는데 화면은 '승인했습니다'였다."""
+    from datetime import datetime
+
+    from src.application.use_cases.edit_post import AutoPublishNotSavedError
+
+    post = Post(row_index=5, keyword="감마", status=PostStatus.PENDING, quality_score=92,
+                content=PostContent(title="t", body_markdown="## 본문\n" + "가" * 3000))
+    with pytest.raises(AutoPublishNotSavedError, match="발행승인지문"):
+        EditPostUseCase(_DropsApprovalRepo([post])).approve_auto_publish(
+            5, datetime(2026, 12, 9, 16, 30),
+        )

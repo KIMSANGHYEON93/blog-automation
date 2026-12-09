@@ -83,7 +83,7 @@ python -m pytest tests/unit/interface -v    # 인증·CSRF·라우트·작업 �
 
 ### 네이버 블로그 (`--platform naver`)
 
-- 흐름: `naver_calendar` 탭 '대기' → n8n `workflow_naver.json` → '발행대기' → 통합 대시보드 `/naver/` 탭(단독 실행은 `--platform naver`)에서 사람이 1건씩 발행. 자동 발행 없음, 하루 1건. n8n 워크플로(ID `SGXJWwyw6GW5aN6w`)는 **활성**이라 매일 02:00에 스케줄로 돈다. '대기' 키워드가 있으면 글을 만들고, 0건이면 시트 읽기에서 멈춰 LLM을 부르지 않는다. 대시보드 '지금 생성'(n8n CLI execute)으로 바로 1회 돌릴 수도 있다. 프롬프트를 고치면 같은 ID로 `n8n import:workflow`해야 중복이 안 생기고, import하면 비활성으로 바뀌므로 `n8n update:workflow --id=SGXJWwyw6GW5aN6w --active=true` 후 `docker compose restart n8n`까지 해야 02:00 실행이 유지된다
+- 흐름: `naver_calendar` 탭 '대기' → n8n `workflow_naver.json` → '발행대기' → 통합 대시보드 `/naver/` 탭(단독 실행은 `--platform naver`)에서 사람이 1건씩 발행하거나 '자동 발행 승인'. 하루 1건. n8n 워크플로(ID `SGXJWwyw6GW5aN6w`)는 **활성**이라 매일 02:00에 스케줄로 돈다. '대기' 키워드가 있으면 글을 만들고, 0건이면 시트 읽기에서 멈춰 LLM을 부르지 않는다. 대시보드 '지금 생성'(n8n CLI execute)으로 바로 1회 돌릴 수도 있다. 프롬프트를 고치면 같은 ID로 `n8n import:workflow`해야 중복이 안 생기고, import하면 비활성으로 바뀌므로 `n8n update:workflow --id=SGXJWwyw6GW5aN6w --active=true` 후 `docker compose restart n8n`까지 해야 02:00 실행이 유지된다
 - 사람 검수 강제: 초안은 `[[직접 해 보니]]` 문단 하나를 남기고(prompt_naver_common.md), 이 표시가 남아 있으면 `publish_blockers`가 발행을 막는다 — 대시보드에서 실제 경험으로 바꿔야 발행된다. 상세 화면 '직접 해 보니 — 빠른 입력'(`web/experience.py`, `domain/services/experience_note.py`)이 결과(됐음·일부만·안 됐음)·질문별 짧은 답·한 줄 메모를 LLM 없이 템플릿으로 조립해 표시 줄을 바꾼다(미리보기 지문이 맞을 때만 저장, 검증 뒤 손대지 않은 글은 검수 승인을 다시 요구하지 않음). 질문은 '확인할 것:' 뒤 물음표 단위로 나누고, 물음표 없는 예전 초안은 통째로 한 질문으로 쓴다. 검증 프롬프트는 이 표시를 지어낸 경험으로 보지 않는다
 - **워크플로우 JSON은 손으로 고치지 않는다**: 노드 코드는 `n8n/code_nodes/naver/*.js`, 프롬프트는 `n8n/prompts/prompt_naver_*.md`가 원본이고 `python scripts/build_naver_workflow.py`가 `workflow_complete.json`을 복사해 넣는다. 원본을 고친 뒤 스크립트를 돌려 n8n에 다시 가져올 것. `make test-n8n`이 최신 여부를 검사한다
 - 로그인: 처음은 사람이 `python scripts/naver_blog.py login`('로그인 상태 유지' 체크), 세션은 `.browser_data_naver/`. 만료되면 대시보드 '네이버 다시 로그인'이 `.env`의 `NAVER_LOGIN_ID/PW`를 자동 입력하고 폰 네이버 앱 2단계 승인을 최대 300초 기다린다(`naver/login.py`). 버튼 1회에 제출 1회 — 비밀번호 오류·캡차는 즉시 중단(반복 실패는 보호조치). 07:30 launchd `com.blog-automation.naver-session-check`가 `check --notify`로 점검해 만료일 때만 새 봇(`NAVER_TELEGRAM_BOT_TOKEN`, 채팅 `TELEGRAM_CHAT_ID`)으로 알리고, 대시보드 발행·수정 발행이 로그인 실패로 끝나도 알린다. 07:30은 `AUTOMATION_TIMES`에도 들어 있다. `NAVER_BLOG_ID`는 로그인 아이디가 아니라 블로그 주소(`sangpedia`)
@@ -94,7 +94,8 @@ python -m pytest tests/unit/interface -v    # 인증·CSRF·라우트·작업 �
 - 키워드 추천(대시보드 키워드 화면): `.env`에 `NAVER_AD_*`(검색광고 API)가 있으면 `SuggestVolumeKeywordsUseCase`가 `__main__.NAVER_KEYWORD_PILLARS`(AI 실무·경제) 시드로 연관 키워드를 받아 월 300~5,000회, 축 기준 단어 포함, 두 탭과 띄어쓰기 무시 중복 제외로 추린다. 연관 키워드는 엉뚱한 게 섞이고(연말정산→IRP), 광고 경쟁도(compIdx)는 거의 다 '높음'이라 안 쓴다. 연관검색어는 2026-04 종료, 자동완성 수집은 약관 위험이라 쓰지 않는다
 - 발행된 글 고치기: 대시보드에서 편집·저장하면 `수정대기`, '수정 발행'이 `?Redirect=Update&logNo=` 수정 화면에서 제목 교체 → 본문 전체 삭제 → 발행 양식으로 다시 붙이기 → 기존 태그 지우고 새로 → 발행(`ReviseSelectedPostUseCase`, `adapter.update`). 주소·첫 발행일 유지, 하루 한도 미차감. 발행을 누르기 전 실패는 기존 글에 영향 없고 수정대기로 남는다(덮어쓰기라 재시도해도 중복 없음). 발행했던 글의 발행실패는 복구 시 수정대기로 간다
 - 발행 확인 뒤 URL을 못 받거나 브라우저 오류가 나면 사유에 "발행 여부 수동 확인 필요"가 남는다 — 네이버에서 직접 확인 전에는 다시 발행하지 말 것(중복 발행)
-- 네이버 수동 발행도 `.pipeline_b.lock`을 잡는다. 락을 나누면 안 된다: `run_pipeline_b.sh`의 Chrome 정리(`pkill -f ...browser_data`)가 `.browser_data_naver`에도 걸려 발행 중인 네이버 브라우저를 죽인다. 대신 자동 실행 시각(08:30·09:00·10:00·14:00·14:30) 전후에 네이버 발행을 하면 그 자동 실행이 `[SKIP]`으로 건너뛰어진다
+- 네이버 수동 발행도 `.pipeline_b.lock`을 잡는다. 락을 나누면 안 된다: `run_pipeline_b.sh`의 Chrome 정리(`pkill -f ...browser_data`)가 `.browser_data_naver`에도 걸려 발행 중인 네이버 브라우저를 죽인다. 대신 자동 실행 시각(08:30·09:00·10:00·11:00·14:00·14:30) 전후에 네이버 발행을 하면 그 자동 실행이 `[SKIP]`으로 건너뛰어진다
+- **승인 후 예약 자동 발행(#16)**: 상세 화면 '자동 발행 승인'(`web/auto_publish.py`)이 시트 AN열 `발행승인지문`에 `<본문 지문>|<승인 시각>`을 쓴다. 발행 불가 사유가 있으면 승인 자체를 거부하고(점수는 건드리지 않음), 본문을 고치면 지문이 달라져 승인이 풀린다. 매일 11:00 launchd `com.blog-automation.naver-publish`가 `python -m src.interface.web publish-approved`로 가장 먼저 승인된 1건을 `PublishApprovedPostUseCase` → `PublishSelectedPostUseCase.execute(row, require_auto_publish_approval=True)`로 발행한다(잠금·재조회·사유·한도·중복은 수동 발행과 같은 코드, 잠금 안에서 승인 재확인). **`run_pipeline_b.sh`를 거치지 않는다** — 그 스크립트가 락을 먼저 잡으면 발행이 늘 거부된다. 로그인은 저장된 세션 확인만 하고 `relogin`(자동 입력·2단계 대기)은 부르지 않는다 — 만료면 중단하고 네이버 봇으로 알린다. 결과는 모두 네이버 봇으로 알린다. 성공·실패·결과 불명은 승인을 비우고, 잠금·한도·로그인 만료는 남겨 다음 날 다시 시도한다. 종료 코드는 실패만 1. 11:00은 `AUTOMATION_TIMES`·`platform.NAVER_AUTO_PUBLISH_TIME`과 맞출 것(테스트가 plist와 비교). 사람이 직접 쓴 원고는 n8n 검증을 거치지 않아 품질 점수 0이라 승인할 수 없다 — 검증 경로는 별도 과제
 - 상위 글 수집은 SerpAPI 네이버 엔진(`engine=naver`, `web_results`)으로 한다. 네이버 검색 API는 발급이 막혀(2026-09-23) 쓰지 않는다. 티스토리와 같은 `SERPAPI_KEY`·월 250회 한도를 나눠 쓴다(네이버는 하루 1건 → 월 약 30회). SerpAPI는 블로그 전용 검색(`where=blog`)을 지원하지 않아 블로그·카페·웹 문서가 섞여 온다
 
 ## Architecture
@@ -140,7 +141,7 @@ WAITING → GENERATING → PENDING → PUBLISHING → PUBLISHED → REVISION_PEN
 
 ### Google Sheets 스키마
 
-컬럼 번호는 `src/infrastructure/persistence/column_map.py`의 `COL` dict에만 정의되어 있음(1-based, A~AM — AI는 n8n이 쓰는 URL슬러그, AJ~AM은 재시도횟수·다음재시도시각·검증본문지문·승인본문지문, 추가 절차는 `docs/SHEETS_GUIDE.md`). 시트 컬럼을 바꿀 때는 이 파일과 n8n 워크플로우의 Sheets 노드를 함께 수정해야 함.
+컬럼 번호는 `src/infrastructure/persistence/column_map.py`의 `COL` dict에만 정의되어 있음(1-based, A~AN — AI는 n8n이 쓰는 URL슬러그, AJ~AM은 재시도횟수·다음재시도시각·검증본문지문·승인본문지문, AN은 네이버 탭의 발행승인지문(#16), 추가 절차는 `docs/SHEETS_GUIDE.md`). 시트 컬럼을 바꿀 때는 이 파일과 n8n 워크플로우의 Sheets 노드를 함께 수정해야 함.
 
 ### Pipeline A (`n8n/`)
 

@@ -81,7 +81,7 @@
             <div class="kw">{{ post.keyword }}</div>
             <div class="sub">{{ post.title }}</div>
           </td>
-          <td><span class="badge badge-{{ post.status.name|lower }}">{{ post.status.value }}</span></td>
+          <td><span class="badge badge-{{ post.status.name|lower }}">{{ post.status.value }}</span>{% if auto_publish_time and post.auto_publish_approved %}<div class="sub">자동 발행 예정 {{ auto_publish_time }}</div>{% endif %}</td>
           <td class="num wide">{{ "{:,}".format(post.body_length) }}</td>
           <td class="num wide">{{ post.quality_score }}</td>
           <td class="sub wide">

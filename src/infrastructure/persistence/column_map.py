@@ -50,6 +50,8 @@ COL = {
     "next_retry_at": 37,        # AK: 다음재시도시각
     "verified_body_hash": 38,   # AL: 검증본문지문
     "approved_body_hash": 39,   # AM: 승인본문지문
+    # AN: 발행승인지문 — 네이버 승인 후 예약 자동 발행(#16). "<본문 지문>|<승인 ISO 시각>"
+    "auto_publish_approval": 40,
 }
 
 STATUS_WAITING = "대기"

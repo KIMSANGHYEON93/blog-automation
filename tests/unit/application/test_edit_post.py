@@ -1,7 +1,11 @@
 """EditPostUseCase — 대시보드 게시물 편집과 상태 복구."""
 import pytest
 
-from src.application.use_cases.edit_post import EditPostUseCase, PostNotEditableError
+from src.application.use_cases.edit_post import (
+    DocCaptureNotAllowedError,
+    EditPostUseCase,
+    PostNotEditableError,
+)
 from src.domain.entities.post import Post
 from src.domain.exceptions import InvalidStatusTransitionError
 from src.domain.value_objects.post_content import PostContent
@@ -174,3 +178,20 @@ def test_직접_넣은_주소를_참고자료보다_먼저_캡처한다():
     )
     assert seen == [["https://x.com/help", "https://a.com/doc"]]  # 중복 없이 최대 2개
     assert EditPostUseCase(repo).capture_targets(5) == ["https://a.com/doc", "https://b.com"]
+
+
+def test_템빨_글은_공식_문서_캡처를_거부하고_본문을_바꾸지_않는다():
+    repo = _repo()
+    post = _get(repo)
+    post.content_type = "템빨"
+    post.content = PostContent(title="t", body_markdown="본문",
+                               references='["https://temppal.nexon.com/guide"]')
+    seen: list[list[str]] = []
+    with pytest.raises(DocCaptureNotAllowedError):
+        EditPostUseCase(repo).add_doc_captures(
+            5, lambda urls: seen.append(urls) or [], today="2026-12-09",
+        )
+    with pytest.raises(DocCaptureNotAllowedError):
+        EditPostUseCase(repo).capture_targets(5)
+    assert seen == []  # 브라우저로 찍지도 않는다
+    assert _get(repo).content.body_markdown == "본문"

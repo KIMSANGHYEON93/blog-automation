@@ -168,6 +168,7 @@ class GoogleSheetsPostRepository(PostRepository):
             row_index=row_index,
             keyword=get("keyword"),
             category=get("category"),
+            content_type=get("content_type").strip(),
             content=content,
             status=self._parse_status(get("status")),
             published_url=get("published_url"),

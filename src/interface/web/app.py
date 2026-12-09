@@ -27,7 +27,11 @@ from flask import (
     url_for,
 )
 
-from src.application.use_cases.edit_post import EditPostUseCase, PostNotEditableError
+from src.application.use_cases.edit_post import (
+    DocCaptureNotAllowedError,
+    EditPostUseCase,
+    PostNotEditableError,
+)
 from src.application.use_cases.list_posts import PostPage, PostQuery, PostSummary
 from src.application.use_cases.register_keyword import DuplicateKeywordError
 from src.domain.exceptions import InvalidStatusTransitionError
@@ -712,7 +716,11 @@ def _register_doc_capture_route(
             flash("캡처할 주소는 http(s) 주소로 넣어 주세요.", "error")
             return redirect(url_for("post_detail", row_index=row_index))
         extra = [url] if url else []
-        targets = editor.capture_targets(row_index, extra)
+        try:
+            targets = editor.capture_targets(row_index, extra)
+        except DocCaptureNotAllowedError:
+            # 화면에서 버튼을 숨겨도 직접 보낸 요청은 여기서 막는다(넥슨 화면 캡처 금지)
+            abort(403, description="이 유형(템빨) 글에는 공식 문서 캡처를 넣을 수 없습니다")
         if not targets:
             flash("캡처할 주소가 없습니다 — 이 글의 참고자료(시트 O열)가 비어 있습니다. "
                   "캡처 버튼 위 칸에 공식 문서 주소를 넣고 다시 누르세요.", "error")

@@ -482,3 +482,54 @@ def test_세션이_브라우저를_다시_열어도_남는지_쿠키로_판정(c
     adapter = NaverBrowserAdapter("myblog")
     adapter._sb = _CookieSb(cookies)
     assert adapter.session_persists() is expected
+
+
+# 템빨 유형(시트 D열 '템빨') — 게임 화면으로 오인될 AI 사진을 만들지 않는다
+# (plans/temppal 10 문서 5장 B)
+def _temppal_post(body: str) -> Post:
+    post = _post(body=body)
+    post.content_type = "템빨"
+    return post
+
+
+def test_템빨_유형은_AI_사진을_만들지_않고_직접_올린_사진만_붙인다(calls, tmp_path):
+    (tmp_path / "a1.jpg").write_bytes(b"mine")
+    prompts: list[str] = []
+    adapter = NaverBrowserAdapter("myblog", draft_only=False, photo_dir=str(tmp_path),
+                                  image_fn=lambda p: prompts.append(p) or b"ai")
+    body = "도입.\n\n## 소제목0\n\n<!-- 사진: game hero -->\n본문0.\n\n[[사진:a1.jpg]]"
+    assert adapter.publish(_temppal_post(body)).success
+    assert prompts == []
+    assert [c for c in calls if c[0] == "image"] == [("image", b"mine")]
+    assert adapter.images_uploaded == 1
+
+
+def test_템빨_유형은_수정_발행에서도_AI_사진을_만들지_않는다(update_calls):
+    prompts: list[str] = []
+    post = _temppal_post("도입.\n\n## 소제목0\n\n본문0.")
+    post.published_url, post.entry_id = PUBLISHED, "223456789012"
+    adapter = NaverBrowserAdapter("myblog", draft_only=False,
+                                  image_fn=lambda p: prompts.append(p) or b"ai")
+    assert adapter.update(post).success
+    assert prompts == []
+    assert not any(c[0] == "image" for c in update_calls)
+
+
+def test_템빨_유형의_발행_후_점검은_AI_사진을_세지_않는다(calls, monkeypatch):
+    seen: dict = {}
+    monkeypatch.setattr(editor, "collect_post_stats", lambda sb, url: object())
+    monkeypatch.setattr(adapter_mod, "check_published",
+                        lambda stats, **kw: seen.update(kw) or [])
+    adapter = NaverBrowserAdapter("myblog", draft_only=False, image_fn=lambda p: b"ai")
+    adapter.publish(_temppal_post("## 소제목0\n\n본문0.\n\n[[사진:a1.jpg]]"))
+    assert seen["max_images"] == 1  # 직접 올린 사진 1장만
+
+
+def test_다른_유형은_지금처럼_AI_사진을_만든다(calls):
+    prompts: list[str] = []
+    post = _sectioned_post(2)
+    post.content_type = "활용법"
+    adapter = NaverBrowserAdapter("myblog", draft_only=False,
+                                  image_fn=lambda p: prompts.append(p) or b"ai")
+    assert adapter.publish(post).success
+    assert len(prompts) == 3  # 대표 + 소제목 2개

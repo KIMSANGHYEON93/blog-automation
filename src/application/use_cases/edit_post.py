@@ -34,6 +34,10 @@ class PostNotEditableError(Exception):
     pass
 
 
+class DocCaptureNotAllowedError(Exception):
+    """템빨 글처럼 공식 문서 캡처가 금지된 유형(photo_policy)."""
+
+
 class EditPostUseCase:
     def __init__(self, repo: PostRepository):
         self._repo = repo
@@ -124,6 +128,10 @@ class EditPostUseCase:
     def capture_targets(self, row_index: int, extra_urls: Sequence[str] = ()) -> list[str]:
         """캡처할 주소: 직접 넣은 주소 먼저, 다음 참고자료(시트 O열) — 중복 없이 최대 2개."""
         post = self._find(row_index)
+        if post is not None and not post.allows_doc_captures:
+            raise DocCaptureNotAllowedError(
+                f"{row_index}행은 공식 문서 캡처를 쓸 수 없는 유형입니다"
+            )
         refs = post.content.reference_urls() if post and post.content else []
         return list(dict.fromkeys([*extra_urls, *refs]))[:MAX_DOC_CAPTURES]
 
@@ -138,7 +146,7 @@ class EditPostUseCase:
         post = self._find(row_index)
         if post is None or post.content is None:
             raise PostNotEditableError(f"{row_index}행은 편집할 수 없는 상태입니다")
-        urls = self.capture_targets(row_index, extra_urls)
+        urls = self.capture_targets(row_index, extra_urls)  # 금지 유형이면 여기서 막힌다
         captured = capture(urls) if urls else []
         if not captured:
             return 0

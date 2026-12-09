@@ -28,7 +28,7 @@ from src.application.use_cases.edit_post import EditPostUseCase
 from src.application.use_cases.generate_keywords_from_terms import (
     GenerateKeywordsFromTermsUseCase,
 )
-from src.application.use_cases.list_posts import ListPostsUseCase
+from src.application.use_cases.list_posts import ListPostsUseCase, PostSummary
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
     ManualPublishResult,
@@ -222,6 +222,11 @@ def _tistory_preview(repo: GoogleSheetsPostRepository, config: Config, row_index
     if post is None or post.content is None or not post.content.body_markdown:
         return "<p>본문이 없습니다.</p>"
     return render_tistory_html(post, config.tistory_blog, config.naver_blog_url)
+
+
+def _naver_preview(post: PostSummary) -> str:
+    # 시트 D열 유형을 넘긴다 — 템빨 글은 발행처럼 미리보기에도 AI 사진 자리가 없다
+    return build_preview_html(post.keyword, post.body_markdown, post.ai_photos)
 
 
 def _generation_snapshot(repo: GoogleSheetsPostRepository) -> tuple[int, set[str]]:
@@ -424,7 +429,7 @@ def _build_app(
         ),
         edit_post=EditPostUseCase(repo),
         preview=(
-            (lambda post: build_preview_html(post.keyword, post.body_markdown))
+            _naver_preview
             if profile.name == "naver"
             else (lambda post: _tistory_preview(repo, config, post.row_index))
         ),

@@ -521,6 +521,30 @@ class TestDocCapture:
         assert tried == []
         assert "http(s) 주소" in resp.get_data(as_text=True)
 
+    def test_템빨_글은_캡처_버튼이_없고_서버도_거부한다(self):
+        # 넥슨 화면 캡처는 허가 전이라 금지 — 숨긴 버튼을 우회한 직접 요청도 막는다
+        h, tried = self._harness('["https://temppal.nexon.com/guide"]')
+        post = next(p for p in h.repo.find_all() if p.row_index == 2)
+        post.content_type = "템빨"
+        html = h.client.get("/posts/2").get_data(as_text=True)
+        assert 'action="/posts/2/doc-capture"' not in html
+        assert "공식 문서 캡처를 쓸 수 없습니다" in html
+        resp = h.client.post("/posts/2/doc-capture",
+                             data={"csrf_token": h.csrf("/posts/2"),
+                                   "url": "https://temppal.nexon.com/guide"})
+        assert resp.status_code == 403
+        assert tried == []
+        assert post.content.body_markdown == "본문"
+
+    def test_D열이_다른_유형이면_캡처_버튼이_그대로다(self):
+        h, tried = self._harness('["https://a.com/doc"]')
+        next(p for p in h.repo.find_all() if p.row_index == 2).content_type = "활용법"
+        html = h.client.get("/posts/2").get_data(as_text=True)
+        assert 'action="/posts/2/doc-capture"' in html
+        assert "공식 문서 캡처를 쓸 수 없습니다" not in html
+        h.client.post("/posts/2/doc-capture", data={"csrf_token": h.csrf("/posts/2")})
+        assert tried == [["https://a.com/doc"]]
+
     def test_캡처_기능이_없으면_버튼도_없다(self, h):
         h.login()
         html = h.client.get("/posts/2").get_data(as_text=True)

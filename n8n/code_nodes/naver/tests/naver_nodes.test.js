@@ -189,6 +189,36 @@ test('검증 메시지에 작성 기준일과 근거 자료가 들어간다', ()
   assert.match(msg, /## 근거 자료[\s\S]*공식 내용/);
 });
 
+test('검증 메시지: D열이 템빨이면 콘텐츠유형을 넘긴다', () => {
+  const base = { keyword: '템빨 오버기어드 강화', title: 'T', content: 'C', topPosts: [], today: '2026-12-09' };
+  const msg = verifyReq.buildVerifyMessage({ ...base, contentType: ' 템빨 ' });
+  assert.match(msg, /^키워드: 템빨 오버기어드 강화\n콘텐츠유형: 템빨\n작성 기준일: 2026-12-09/);
+});
+
+test('검증 메시지: D열이 비었거나 다른 유형이면 지금과 같다', () => {
+  const base = { keyword: 'MCP란', title: 'T', content: 'C', topPosts: [], today: '2026-12-09' };
+  const before = verifyReq.buildVerifyMessage(base);
+  assert.doesNotMatch(before, /콘텐츠유형/);
+  assert.equal(verifyReq.buildVerifyMessage({ ...base, contentType: '' }), before);
+  assert.equal(verifyReq.buildVerifyMessage({ ...base, contentType: '활용법' }), before);
+  // n8n choosePromptType·발행기 photo_policy와 같은 정확히 일치
+  assert.equal(verifyReq.buildVerifyMessage({ ...base, contentType: '템빨비교' }), before);
+});
+
+test('검증 프롬프트: 콘텐츠유형이 템빨인 글에만 템빨 판정 규칙을 건다', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const prompt = fs.readFileSync(path.join(__dirname, '../../../prompts/prompt_naver_h_verification.md'), 'utf8');
+  assert.ok(prompt.includes('## 템빨 글 추가 판정 규칙'));
+  const rules = prompt.slice(prompt.indexOf('## 템빨 글 추가 판정 규칙'));
+  assert.match(rules, /"콘텐츠유형: 템빨"/);
+  assert.match(rules, /쿠폰 코드·기한·보상 수량·확률·레벨 조건/);
+  assert.match(rules, /inaccurate_claims/);
+  assert.match(rules, /사진 주석[\s\S]*is_accurate를 false/);
+  // 시점 표현도 is_accurate false — 'true면 빈 배열' 규칙과 충돌하지 않게
+  assert.match(rules, /시점 표현을 썼다면 is_accurate를 false로 보고/);
+});
+
 test('검증 프롬프트: 모르는 최신 정보는 오류가 아니고, 틀린 문장을 목록으로 낸다', () => {
   const fs = require('node:fs');
   const path = require('node:path');

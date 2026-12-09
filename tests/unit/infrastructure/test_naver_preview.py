@@ -36,3 +36,14 @@ def test_직접_올린_사진은_미리보기에_그대로_보이고_없으면_�
     html = build_preview_html("키워드", "도입.\n\n[[사진:a1.jpg]]\n\n[[사진:none.jpg]]\n\n끝.")
     assert html.count('<img alt="직접 올린 사진" src="data:image/jpeg;base64,/9hqcGVn"') == 1
     assert "직접 올린 사진(파일 없음)" in html
+
+
+def test_AI_사진을_만들지_않는_글은_사진_자리를_그리지_않고_직접_올린_사진은_보인다(
+        tmp_path, monkeypatch):
+    from src.infrastructure.browser import tistory_photos
+    (tmp_path / "a1.jpg").write_bytes(b"\xff\xd8jpeg")
+    monkeypatch.setattr(tistory_photos, "PHOTO_DIR", tmp_path)
+    html = build_preview_html("템빨", "도입.\n\n## 첫째\n\n가.\n\n[[사진:a1.jpg]]",
+                              ai_photos=False)
+    assert 'class="photo"' not in html
+    assert html.count('alt="직접 올린 사진"') == 1

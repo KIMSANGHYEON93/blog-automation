@@ -118,3 +118,9 @@ def test_정말_모르는_상태값은_보류로_읽고_경고한다(caplog):
         assert GoogleSheetsPostRepository._parse_status("이상한값") is PostStatus.HOLD
     assert "알 수 없는 상태값 '이상한값'" in caplog.text
 
+
+
+def test_D열_콘텐츠유형을_읽는다():
+    post = _repo(FakeSheet())._row_to_post(_row(content_type="템빨"), 5)
+    assert post.content_type == "템빨"
+    assert not post.allows_ai_photos

@@ -7,32 +7,33 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 
 def optimize_html(html: str) -> str:
     """발행 HTML의 반응형 + 성능 최적화.
 
     적용 항목:
-    - <img>: loading="lazy", decoding="async"
+    - <img>: decoding="async", 두 번째부터 loading="lazy"
+    - <img>: 본문 맨 앞 이미지만 fetchpriority="high"(#13)
     - <img>: width/height 미지정 시 max-width:100% 스타일
     - <iframe>: loading="lazy"
-    - 외부 리소스 <link>: rel="preconnect" 힌트 추가
+    - 외부 오리진: rel="dns-prefetch" 힌트(preconnect·preload는 만들지 않는다, #13)
     - viewport 메타 태그 미포함 시 주입
     """
     soup = BeautifulSoup(html, "html.parser")
 
-    # 1. <img> 최적화 — 첫 번째 이미지는 LCP candidate
+    # 1. <img> 최적화 — 첫 번째 이미지는 첫 화면일 수 있어 lazy를 붙이지 않는다
     all_imgs = soup.find_all("img")
+    lead_img = _leading_image(soup)
     for idx, img in enumerate(all_imgs):
         if idx == 0:
-            # LCP candidate: fetchpriority="high", lazy loading 제거
-            img["fetchpriority"] = "high"
             if img.get("loading") == "lazy":
                 del img["loading"]
-        else:
-            if not img.get("loading"):
-                img["loading"] = "lazy"
+            if img is lead_img:
+                img["fetchpriority"] = "high"
+        elif not img.get("loading"):
+            img["loading"] = "lazy"
         if not img.get("decoding"):
             img["decoding"] = "async"
         if not img.get("width") and not img.get("height"):
@@ -48,16 +49,13 @@ def optimize_html(html: str) -> str:
         if not iframe.get("loading"):
             iframe["loading"] = "lazy"
 
-    # 3. LCP 이미지 preload (첫 번째 이미지를 <link rel="preload">로 선언)
-    _add_lcp_preload(soup, all_imgs)
+    # 3. 외부 오리진 dns-prefetch 힌트
+    _add_dns_prefetch_hints(soup)
 
-    # 4. 외부 리소스 preconnect 힌트
-    _add_preconnect_hints(soup)
-
-    # 5. viewport 메타 태그 주입
+    # 4. viewport 메타 태그 주입
     _ensure_viewport(soup)
 
-    # 6. <figure> 반응형
+    # 5. <figure> 반응형
     for figure in soup.find_all("figure"):
         existing_style = str(figure.get("style", ""))
         if "max-width" not in existing_style:
@@ -69,100 +67,76 @@ def optimize_html(html: str) -> str:
     return str(soup)
 
 
+# 본문 이미지·다이어그램이 쓰는 오리진. 첫 화면 밖에 있는 경우가 대부분이라
+# preconnect(연결까지 미리 엶) 대신 dns-prefetch만 건다 — 첫 페인트 구간의
+# 연결·대역폭을 제목·CSS와 다투지 않게 한다(#13, backups/lcp13/REPORT_13.md).
 _DNS_PREFETCH_DOMAINS = [
     "https://kroki.io",
     "https://images.unsplash.com",
 ]
 
-_PRECONNECT_DOMAINS = [
-    "https://images.unsplash.com",
-    "https://kroki.io",
-]
+# 본문 맨 앞 판정에서 건너뛰는 태그: 화면에 그려지지 않거나(style 등) 제목(h1)이다
+_SKIP_LEADING_TAGS = frozenset({"head", "meta", "link", "style", "script", "h1"})
 
 
-def _add_lcp_preload(soup: BeautifulSoup, all_imgs: list) -> None:
-    """LCP candidate 이미지에 <link rel="preload"> 추가.
+def _leading_image(soup: BeautifulSoup) -> Tag | None:
+    """본문 첫 블록(앞쪽 h1·style 등 제외)에 든 첫 이미지. 없으면 None.
 
-    브라우저가 HTML 파싱 초기에 이미지 다운로드를 시작하도록 한다.
-    LCP를 수 초 단축하는 핵심 최적화.
+    모바일(/m/) LCP는 제목 텍스트라서 그 아래 이미지에 높은 우선순위를 주면
+    첫 페인트와 대역폭을 다툰다. 맨 앞 이미지(히어로)만 LCP 후보로 본다.
     """
-    if not all_imgs:
-        return
-    first_img = all_imgs[0]
-    src = first_img.get("src", "")
-    if not src:
-        return
+    container = soup.body or soup
+    for node in container.children:
+        if not isinstance(node, Tag):
+            if str(node).strip():
+                return None  # 맨 앞이 맨 텍스트
+            continue
+        if node.name in _SKIP_LEADING_TAGS:
+            continue
+        if node.name == "img":
+            return node
+        found = node.find("img")
+        return found if isinstance(found, Tag) else None
+    return None
 
+
+def _get_or_create_head(soup: BeautifulSoup) -> Tag:
     head = soup.find("head")
-    if not head:
-        head = soup.new_tag("head")
-        if soup.html:
-            soup.html.insert(0, head)
-        else:
-            soup.insert(0, head)
-
-    # 이미 preload 존재하는지 확인
-    for link in head.find_all("link", rel="preload"):
-        if link.get("href") == src:
-            return
-
-    preload = soup.new_tag(
-        "link",
-        rel="preload",
-        href=src,
-        attrs={"as": "image"},
-    )
-    # srcset이 있으면 imagesrcset으로 전달
-    srcset = first_img.get("srcset")
-    if srcset:
-        preload["imagesrcset"] = srcset
-        sizes = first_img.get("sizes")
-        if sizes:
-            preload["imagesizes"] = sizes
-
-    preload["fetchpriority"] = "high"
-    head.insert(0, preload)
+    if isinstance(head, Tag):
+        return head
+    new_head = soup.new_tag("head")
+    if soup.html:
+        soup.html.insert(0, new_head)
+    else:
+        soup.insert(0, new_head)
+    return new_head
 
 
-def _add_preconnect_hints(soup: BeautifulSoup) -> None:
-    """외부 도메인에 대한 rel="preconnect" + dns-prefetch 링크 힌트 추가."""
-    external_domains: set[str] = set()
-
+def _add_dns_prefetch_hints(soup: BeautifulSoup) -> None:
+    """외부 오리진에 rel="dns-prefetch" 추가. preconnect는 새로 만들지 않는다."""
+    domains: list[str] = []
     for link in soup.find_all("link", href=True):
-        href = str(link["href"])
-        parsed = urlparse(href)
+        parsed = urlparse(str(link["href"]))
         if parsed.scheme in ("http", "https") and parsed.netloc:
-            external_domains.add(f"{parsed.scheme}://{parsed.netloc}")
+            domain = f"{parsed.scheme}://{parsed.netloc}"
+            if domain not in domains:
+                domains.append(domain)
+    for domain in _DNS_PREFETCH_DOMAINS:
+        if domain not in domains:
+            domains.append(domain)
 
-    # 이미 존재하는 preconnect 도메인 제외
-    existing_preconnects: set[str] = set()
-    for link in soup.find_all("link", rel="preconnect"):
+    # 이미 dns-prefetch·preconnect가 걸린 오리진은 건너뛴다
+    hinted: set[str] = set()
+    for link in soup.find_all("link", rel=["dns-prefetch", "preconnect"]):
         if link.get("href"):
-            existing_preconnects.add(str(link["href"]))
+            hinted.add(str(link["href"]).rstrip("/"))
 
-    existing_prefetch: set[str] = set()
-    for link in soup.find_all("link", rel="dns-prefetch"):
-        if link.get("href"):
-            existing_prefetch.add(str(link["href"]))
-
-    head = soup.find("head")
-    for domain in external_domains - existing_preconnects:
-        if head:
-            new_link = soup.new_tag("link", rel="preconnect", href=domain)
-            head.insert(0, new_link)
-
-    # 알려진 외부 도메인에 preconnect + dns-prefetch 추가
-    if head:
-        for domain in _PRECONNECT_DOMAINS:
-            if domain not in existing_preconnects:
-                pc = soup.new_tag(
-                    "link", rel="preconnect", href=domain, crossorigin="",
-                )
-                head.insert(0, pc)
-        for domain in _DNS_PREFETCH_DOMAINS:
-            if domain not in existing_prefetch:
-                prefetch = soup.new_tag("link", rel="dns-prefetch", href=domain)
-                head.insert(0, prefetch)
+    missing = [d for d in domains if d not in hinted]
+    if not missing:
+        return
+    head = _get_or_create_head(soup)
+    for domain in reversed(missing):
+        head.insert(0, soup.new_tag("link", rel="dns-prefetch", href=domain))
 
 
 def _ensure_viewport(soup: BeautifulSoup) -> None:
@@ -171,14 +145,7 @@ def _ensure_viewport(soup: BeautifulSoup) -> None:
     if viewport:
         return
 
-    head = soup.find("head")
-    if not head:
-        head = soup.new_tag("head")
-        if soup.html:
-            soup.html.insert(0, head)
-        else:
-            soup.insert(0, head)
-
+    head = _get_or_create_head(soup)
     meta = soup.new_tag(
         "meta",
         attrs={

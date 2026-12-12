@@ -1,4 +1,4 @@
-"""HTML 최적화 모듈 테스트 — 9건."""
+"""HTML 최적화 모듈 테스트."""
 from __future__ import annotations
 
 from src.infrastructure.seo.html_optimizer import optimize_html, validate_responsive
@@ -6,7 +6,7 @@ from src.infrastructure.seo.html_optimizer import optimize_html, validate_respon
 
 class TestOptimizeHtml:
     def test_img_첫번째_fetchpriority_high(self):
-        """첫 번째 img → fetchpriority="high", lazy 제거 (LCP candidate)."""
+        """본문 맨 앞 img → fetchpriority="high", lazy 제거 (LCP candidate)."""
         html = '<html><body><img src="test.jpg"></body></html>'
         result = optimize_html(html)
         assert 'fetchpriority="high"' in result
@@ -89,6 +89,92 @@ class TestOptimizeHtml:
         result = optimize_html(html)
         assert 'fetchpriority="high"' in result
         assert result.count('loading="lazy"') == 2
+
+
+class TestLcpHints:
+    """#13: 첫 이미지 우선순위는 본문 맨 앞일 때만, preload는 쓰지 않는다."""
+
+    def test_요약문_뒤_첫_이미지는_fetchpriority_없음(self):
+        """첫 블록이 텍스트면 첫 이미지는 LCP가 아니다 — 첫 페인트와 경쟁시키지 않는다."""
+        html = '<p class="lead">요약</p><p><img src="https://kroki.io/a.svg"></p>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_본문_맨_앞_p_안_이미지는_fetchpriority(self):
+        html = '<p><img src="https://images.unsplash.com/hero"></p><p>본문</p>'
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_h1_다음_이미지도_맨_앞으로_본다(self):
+        html = '<h1>제목</h1><figure><img src="hero.jpg"></figure><p>본문</p>'
+        result = optimize_html(html)
+        assert 'fetchpriority="high"' in result
+
+    def test_앞쪽_style_script는_건너뛴다(self):
+        html = '<style>p{}</style>\n<p><img src="hero.jpg"></p><p>본문</p>'
+        result = optimize_html(html)
+        assert 'fetchpriority="high"' in result
+
+    def test_첫_이미지에_lazy를_새로_붙이지_않는다(self):
+        """맨 앞이 아니어도 첫 화면일 수 있으므로 lazy는 붙이지 않는다(기존 동작 유지)."""
+        html = '<p>요약</p><p><img src="a.jpg"></p>'
+        result = optimize_html(html)
+        assert 'loading="lazy"' not in result
+
+    def test_preload_link를_만들지_않는다(self):
+        html = '<p><img src="https://images.unsplash.com/hero"></p>'
+        result = optimize_html(html)
+        assert 'rel="preload"' not in result
+
+    def test_완전한_문서도_preload_없음(self):
+        html = '<html><head></head><body><img src="hero.jpg"></body></html>'
+        result = optimize_html(html)
+        assert 'rel="preload"' not in result
+
+
+class TestResourceHints:
+    """#13: 첫 화면 밖 오리진은 preconnect 대신 dns-prefetch."""
+
+    def test_preconnect를_추가하지_않는다(self):
+        html = '<p>요약</p><p><img src="https://kroki.io/a.svg"></p>'
+        result = optimize_html(html)
+        assert "preconnect" not in result
+
+    def test_알려진_오리진은_dns_prefetch(self):
+        html = '<p>요약</p><p><img src="https://kroki.io/a.svg"></p>'
+        result = optimize_html(html)
+        assert '<link href="https://kroki.io" rel="dns-prefetch"/>' in result
+        assert '<link href="https://images.unsplash.com" rel="dns-prefetch"/>' in result
+
+    def test_link_오리진도_dns_prefetch(self):
+        html = (
+            '<html><head><link rel="stylesheet" href="https://cdn.example.com/a.css">'
+            '</head><body></body></html>'
+        )
+        result = optimize_html(html)
+        assert '<link href="https://cdn.example.com" rel="dns-prefetch"/>' in result
+        assert "preconnect" not in result
+
+    def test_기존_preconnect는_건드리지_않는다(self):
+        html = (
+            '<html><head><link rel="preconnect" href="https://fonts.example.com">'
+            '</head><body></body></html>'
+        )
+        result = optimize_html(html)
+        assert result.count("preconnect") == 1
+
+    def test_dns_prefetch_중복_없음(self):
+        html = (
+            '<html><head><link rel="dns-prefetch" href="https://kroki.io">'
+            '</head><body></body></html>'
+        )
+        result = optimize_html(html)
+        assert result.count('href="https://kroki.io"') == 1
+
+    def test_두번_적용해도_같다(self):
+        html = '<p>요약</p><p><img src="https://kroki.io/a.svg"></p>'
+        once = optimize_html(html)
+        assert optimize_html(once) == once
 
 
 class TestValidateResponsive:

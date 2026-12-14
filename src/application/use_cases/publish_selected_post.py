@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
+from src.application.services.photo_gate import PhotoGate
 from src.application.use_cases.publish_posts import is_platform_limit
 from src.domain.entities.post import (  # noqa: F401 — 기존 import 경로 유지
     EXPERIENCE_PLACEHOLDER,
@@ -49,6 +50,7 @@ class ManualPublishOutcome(Enum):
     GENERATED = "generated"  # 대시보드 '지금 생성'(n8n 실행) 성공
     REVISED = "revised"  # 발행된 글을 같은 URL에서 수정 발행
     LOGGED_IN = "logged_in"  # 대시보드 '다시 로그인'(네이버·카카오톡) 성공
+    PREPARED = "prepared"  # 네이버 'AI 사진 미리 만들기' — 모든 자리를 만들었다(#20)
 
 
 @dataclass(frozen=True)
@@ -80,12 +82,15 @@ class PublishSelectedPostUseCase:
         enricher: InternalLinkEnricher,
         quota: QuotaManager,
         lock: PipelineLockPort,
+        photo_gate: PhotoGate | None = None,
     ):
         self._repo = repo
         self._browser = browser
         self._enricher = enricher
         self._quota = quota
         self._lock = lock
+        # 네이버만(#20): AI 사진을 미리 만들지 않았거나 빠진 자리가 남은 글은 발행하지 않는다
+        self._photo_gate = photo_gate
 
     def execute(
         self, row_index: int, require_auto_publish_approval: bool = False,
@@ -112,6 +117,8 @@ class PublishSelectedPostUseCase:
             return ManualPublishResult.rejected(row_index, NOT_APPROVED_MESSAGE)
 
         blockers = publish_blockers(post)
+        if self._photo_gate is not None:
+            blockers += self._photo_gate.blockers(post)
         if blockers:
             return ManualPublishResult.rejected(row_index, "발행 불가: " + ", ".join(blockers))
 

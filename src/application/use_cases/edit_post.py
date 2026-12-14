@@ -5,8 +5,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
+from src.application.services.photo_gate import PhotoGate
 from src.domain.entities.post import Post
-from src.domain.exceptions import InvalidStatusTransitionError
+from src.domain.exceptions import AutoPublishNotAllowedError, InvalidStatusTransitionError
 from src.domain.ports.post_repository import PostRepository
 from src.domain.services.experience_note import (
     ExperienceInputError,
@@ -50,8 +51,9 @@ class AutoPublishNotSavedError(Exception):
 
 
 class EditPostUseCase:
-    def __init__(self, repo: PostRepository):
+    def __init__(self, repo: PostRepository, photo_gate: PhotoGate | None = None):
         self._repo = repo
+        self._photo_gate = photo_gate  # 네이버(#20): 사진 점검이 끝나야 자동 발행 승인
 
     def edit(self, row_index: int, *, title: str, body: str, tags: str, category: str) -> Post:
         post = self._find(row_index)
@@ -87,6 +89,11 @@ class EditPostUseCase:
         시트 격자에 AN열이 없으면 저장소가 그 열 쓰기를 조용히 건너뛴다 — 다시 읽어 실제로
         기록됐는지 확인하고, 없으면 AutoPublishNotSavedError로 알린다.
         """
+        post = self._find(row_index) if self._photo_gate is not None else None
+        if post is not None and self._photo_gate is not None:
+            photo_blockers = self._photo_gate.blockers(post)
+            if photo_blockers:
+                raise AutoPublishNotAllowedError(post.publish_blockers() + photo_blockers)
         self._transition(row_index, lambda post: post.approve_for_auto_publish(now))
         saved = self._find(row_index)
         if saved is None or not saved.is_auto_publish_approved():

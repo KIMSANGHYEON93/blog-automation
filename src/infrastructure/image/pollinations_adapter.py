@@ -21,13 +21,22 @@ _DEFAULT_MODEL = "flux"
 _MIN_IMAGE_BYTES = 1024
 
 
+class ImageFetchError(RuntimeError):
+    """사진을 받지 못했다. code는 대시보드·알림에 보이는 짧은 오류 코드(#20):
+    HTTP 상태('402') 또는 '시간 초과'·'연결 실패'·'이미지 아님'·'이미지 크기 이상'."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def fetch_image(
     prompt: str, api_key: str = "", seed: int = 0,
     width: int = 1024, height: int = 576, model: str = _DEFAULT_MODEL,
 ) -> tuple[bytes, str]:
     """이미지 바이트와 받은 주소. 키 계정이 결제·인증 오류면 무료 주소로 한 번 더.
 
-    실패는 RuntimeError.
+    실패는 ImageFetchError(RuntimeError 하위 — 오류 코드를 담는다).
     """
     query = f"width={width}&height={height}&seed={seed}&model={model}"
     encoded = urllib.parse.quote(prompt, safe="")
@@ -45,14 +54,20 @@ def fetch_image(
             if i + 1 < len(attempts) and status in _FALLBACK_STATUSES:
                 logger.warning(f"Pollinations 키 계정 응답 {status} — 무료 주소로 다시 받습니다")
                 continue
-            raise RuntimeError(f"Pollinations API 호출 실패: {e}") from e
+            raise ImageFetchError(
+                str(status) if status else "HTTP 오류", f"Pollinations API 호출 실패: {e}",
+            ) from e
+        except requests.Timeout as e:
+            raise ImageFetchError("시간 초과", f"Pollinations API 호출 실패: {e}") from e
         except requests.RequestException as e:
-            raise RuntimeError(f"Pollinations API 호출 실패: {e}") from e
+            raise ImageFetchError("연결 실패", f"Pollinations API 호출 실패: {e}") from e
         content_type = resp.headers.get("content-type", "")
         if "image" not in content_type:
-            raise RuntimeError(f"이미지가 아닌 응답: content-type={content_type}")
+            raise ImageFetchError("이미지 아님", f"이미지가 아닌 응답: content-type={content_type}")
         if len(resp.content) < _MIN_IMAGE_BYTES:
-            raise RuntimeError(f"이미지 크기 비정상: {len(resp.content)} bytes")
+            raise ImageFetchError(
+                "이미지 크기 이상", f"이미지 크기 비정상: {len(resp.content)} bytes",
+            )
         return resp.content, url
     raise RuntimeError("Pollinations 요청 주소 없음")  # 도달 불가 — attempts는 항상 1개 이상
 

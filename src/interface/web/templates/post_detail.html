@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ post.keyword }} · {{ brand_label }}{% endblock %}
 {% block content %}
+{% set ps = photo_status(post) if photo_check_enabled else none %}
+{% set photo_blockers = ps.blockers if ps else () %}
 <p><a class="back" href="{{ url_for('index') }}">← 목록</a></p>
 <section class="card">
   <h1>{{ post.title }}</h1>
@@ -68,6 +70,42 @@
 </section>
 {% endif %}
 
+{% if photo_check_enabled and ps and ps.slot_count %}
+<section class="card" id="ai-photos">
+  <h2>AI 사진 ({{ ps.slot_count }}자리)</h2>
+  {% if not ps.prepared %}
+  <p>발행 전에 AI 사진을 미리 만들어야 자동 발행 승인·발행할 수 있습니다(1~2분). 만들지 못한 자리는 프롬프트를 보여 드립니다.</p>
+  {% elif ps.open_gaps %}
+  <p class="notice notice-error" role="alert">AI 사진 {{ ps.open_gaps|length }}장을 만들지 못했습니다({{ ps.check.checked_at }}). 프롬프트를 복사해 직접 만든 뒤 아래 '사진 올리기'로 넣거나, '사진 없이 진행'을 누르세요. 그 전에는 자동 발행 승인과 발행이 막힙니다.</p>
+  <ol class="photo-gaps">
+    {% for gap in ps.open_gaps %}
+    <li>
+      <strong>{{ gap.heading or "대표 사진(도입부)" }}</strong> <span class="sub">· 오류 {{ gap.error_code }}</span>
+      <div class="copy-row">
+        <textarea id="prompt-{{ loop.index }}" class="prompt" rows="3" readonly aria-label="{{ gap.heading or '대표 사진' }} 프롬프트">{{ gap.prompt }}</textarea>
+        <button type="button" data-copy="prompt-{{ loop.index }}">복사</button>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+  <form method="post" action="{{ url_for('skip_photos', row_index=post.row_index) }}" class="restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">사진 없이 진행</button>
+    <span class="sub">빠진 자리는 비운 채 발행합니다.</span>
+  </form>
+  {% else %}
+  <p class="sub">AI 사진 준비됨 · {{ ps.check.checked_at }}{% if ps.check.resolved %} · 빠진 {{ ps.check.gaps|length }}장은 '{{ ps.check.resolved }}'으로 처리{% endif %}</p>
+  {% endif %}
+  {% if not active_job %}
+  <form method="post" action="{{ url_for('prepare_photos', row_index=post.row_index) }}" class="restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit"{% if not ps.prepared %} class="primary"{% endif %}>{% if ps.open_gaps %}빠진 사진 다시 시도{% elif ps.prepared %}AI 사진 다시 만들기{% else %}AI 사진 미리 만들기{% endif %}</button>
+  </form>
+  {% endif %}
+</section>
+{% if ps.open_gaps %}<script src="{{ url_for('static', filename='copy.js') }}" defer></script>{% endif %}
+{% endif %}
+
 {% set revising = revise_enabled and post.status.name == "REVISION_PENDING" %}
 <section class="card">
   {% set waiting = post.status.name == 'WAITING' and generate_enabled %}
@@ -92,7 +130,7 @@
       <button type="submit" class="primary">본문 생성</button>
     </form>
     {% endif %}
-  {% elif post.can_publish %}
+  {% elif post.can_publish and not photo_blockers %}
     {% if active_job %}
     <p class="notice notice-info">{{ active_job.row_index }}행 발행이 진행 중입니다. 끝난 뒤 발행할 수 있습니다.</p>
     {% else %}
@@ -106,6 +144,7 @@
     <p>발행할 수 없습니다:</p>
     <ul class="blockers">
       {% for reason in post.blockers %}<li>{{ reason }}</li>{% endfor %}
+      {% for reason in photo_blockers %}<li><a href="#ai-photos">{{ reason }}</a></li>{% endfor %}
     </ul>
   {% endif %}
   {% if preview_enabled or (draft_enabled and post.body_length) %}
@@ -127,7 +166,7 @@
     <p class="notice notice-info">자동 발행 승인됨({{ post.auto_publish_approved_at }}) — 매일 {{ auto_publish_time }}에 먼저 승인된 글부터 1건 발행하고 결과를 텔레그램으로 알립니다.</p>
     <button type="submit">자동 발행 승인 취소</button>
   </form>
-  {% elif post.can_publish %}
+  {% elif post.can_publish and not photo_blockers %}
   <form method="post" action="{{ url_for('auto_approve_post', row_index=post.row_index) }}" class="restore">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button type="submit">자동 발행 승인</button>

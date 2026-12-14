@@ -30,7 +30,7 @@ class PublishJob:
     started_at: datetime
     finished_at: datetime | None = None
     result: ManualPublishResult | None = None
-    kind: str = "publish"  # publish | draft | generate | revise | login
+    kind: str = "publish"  # publish | draft | generate | revise | login | photos
 
 
 class PublishJobRunner:
@@ -43,9 +43,10 @@ class PublishJobRunner:
         generate: Callable[[int], ManualPublishResult] | None = None,
         revise: Callable[[int], ManualPublishResult] | None = None,
         login: Callable[[int], ManualPublishResult] | None = None,
+        photos: Callable[[int], ManualPublishResult] | None = None,  # AI 사진 미리 만들기(#20)
     ):
         tasks = {"publish": publish, "draft": draft, "generate": generate, "revise": revise,
-                 "login": login}
+                 "login": login, "photos": photos}
         self._tasks = {kind: task for kind, task in tasks.items() if task is not None}
         self._jobs: OrderedDict[str, PublishJob] = OrderedDict()
         self._events: dict[str, threading.Event] = {}

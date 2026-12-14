@@ -44,6 +44,7 @@ from src.interface.web.experience import register_experience_route
 from src.interface.web.generation import N8N_TIMEOUT_SECONDS
 from src.interface.web.jobs import JobState, PublishJobRunner
 from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, PasswordChanger
+from src.interface.web.photos import PhotoDesk, register_photo_routes
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,8 @@ AUTOMATION_GUARD = timedelta(minutes=20)  # 네이버 발행(사진 5장) 소요
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         # data: 이미지는 미리보기에 직접 올린 사진을 넣으려고(naver/preview.py)
-        "default-src 'self'; img-src 'self' data:; script-src 'none'; object-src 'none'; "
+        # script-src 'self': 같은 출처 파일(static/copy.js, #20)만 — 인라인·외부는 막힌다
+        "default-src 'self'; img-src 'self' data:; script-src 'self'; object-src 'none'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -136,7 +138,7 @@ NON_WRITE_ENDPOINTS = frozenset({"login", "logout", "change_password"})
 IN_PROGRESS = frozenset({PostStatus.GENERATING, PostStatus.PUBLISHING, PostStatus.REVISING})
 
 JOB_LABELS = {"publish": "수동 발행", "draft": "임시저장 시험", "generate": "글 생성",
-              "revise": "수정 발행", "login": "다시 로그인"}
+              "revise": "수정 발행", "login": "다시 로그인", "photos": "AI 사진 미리 만들기"}
 # 통합 대시보드(hub) 탭: (플랫폼, 표시 이름, 마운트 주소) — hub.py가 이 주소로 앱을 붙인다
 HUB_TABS = (("naver", "네이버", "/naver/"), ("tistory", "티스토리", "/tistory/"))
 
@@ -168,6 +170,7 @@ def create_app(
     password_changer: PasswordChanger | None = None,  # 있으면 '비밀번호 변경' 화면(#35)
     generate_schedule: time | None = None,  # n8n 예약 생성 시각 — 근처의 '지금 생성'은 경고(#40)
     auto_publish_time: time | None = None,  # 네이버 승인 글 자동 발행 시각(#16) — 있으면 승인 버튼
+    photo_desk: PhotoDesk | None = None,  # 네이버 AI 사진 미리 만들기·빠짐 표시(#20)
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
@@ -209,7 +212,10 @@ def create_app(
         _register_edit_routes(app, edit_post)
         register_experience_route(app, edit_post, list_posts, job_runner)
         if photo_store is not None:
-            _register_photo_route(app, edit_post, photo_store)
+            _register_photo_route(
+                app, edit_post, photo_store,
+                photo_desk.resolve_upload if photo_desk is not None else None,
+            )
         if doc_capture is not None:
             _register_doc_capture_route(app, edit_post, doc_capture, clock)
         if auto_publish_time is not None:
@@ -218,6 +224,8 @@ def create_app(
                            generate_schedule)
     if keywords is not None:
         _register_keyword_routes(app, keywords)
+    if photo_desk is not None:
+        register_photo_routes(app, photo_desk, list_posts, job_runner)
     return app
 
 
@@ -287,6 +295,8 @@ def _register_guards(
     app.jinja_env.globals["generate_enabled"] = False
     app.jinja_env.globals["login_enabled"] = False
     app.jinja_env.globals["password_change_enabled"] = False
+    app.jinja_env.globals["photo_check_enabled"] = False
+    app.jinja_env.globals["photo_status"] = lambda post: None
     app.jinja_env.globals["job_labels"] = JOB_LABELS
     app.jinja_env.filters["safe_url"] = safe_url
 
@@ -684,6 +694,7 @@ def _register_edit_routes(app: Flask, editor: EditPostUseCase) -> None:
 
 def _register_photo_route(
     app: Flask, editor: EditPostUseCase, photo_store: Callable[[bytes], str | None],
+    on_uploaded: Callable[[int], bool] | None = None,
 ) -> None:
     """편집 화면 '사진 올리기' — 저장한 파일 표시([[사진:…]])를 경험 문단 아래에 넣는다."""
     app.jinja_env.globals["photo_upload_enabled"] = True
@@ -700,6 +711,9 @@ def _register_photo_route(
             abort(409, description="발행·수정 중인 글에는 사진을 넣을 수 없습니다")
         flash("사진을 넣었습니다. 본문의 [[사진:…]] 줄이 사진 자리이고, "
               "줄을 옮기면 위치가 바뀝니다.", "success")
+        if on_uploaded is not None and on_uploaded(row_index):  # 빠진 AI 사진 표시 해제(#20)
+            flash("빠진 AI 사진 표시를 해제했습니다 — 이제 자동 발행 승인·발행할 수 있습니다.",
+                  "success")
         if post.status == PostStatus.REVISION_PENDING:
             flash("발행된 글이라 수정대기로 바꿨습니다. "
                   "'수정 발행'을 눌러야 반영됩니다.", "success")

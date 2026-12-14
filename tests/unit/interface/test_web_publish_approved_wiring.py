@@ -12,10 +12,14 @@ from types import SimpleNamespace
 import pytest
 
 from src.domain.entities.post import Post
+from src.domain.services.photo_check_policy import NOT_PREPARED, plan_fingerprint
+from src.domain.value_objects.photo_check import PhotoCheck
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.mock_browser import MockBrowserAdapter
+from src.infrastructure.browser.naver.ai_photos import plan_ai_photos
 from src.infrastructure.persistence.in_memory_repo import InMemoryPostRepository
+from src.infrastructure.persistence.json_photo_checks import JsonPhotoCheckStore
 from src.interface.web import __main__ as web_main
 
 BODY = "## 본문\n" + "x" * 3000
@@ -32,11 +36,15 @@ class _Notifier:
         return True
 
 
-def _post(row: int, keyword: str, approved: bool = True) -> Post:
+def _post(row: int, keyword: str, approved: bool = True, photos_ready: bool = True) -> Post:
     post = Post(row_index=row, keyword=keyword, status=PostStatus.PENDING,
                 content=PostContent(title=keyword, body_markdown=BODY), quality_score=85)
     if approved:
         post.approve_for_auto_publish(APPROVED_AT)
+    if photos_ready:  # 대시보드에서 'AI 사진 미리 만들기'를 끝낸 글(#20)
+        slots = plan_ai_photos(keyword, BODY, allows_ai_photos=True)
+        store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
+        store.save(row, PhotoCheck(plan_fingerprint(slots)))
     return post
 
 
@@ -61,8 +69,11 @@ def wire(monkeypatch, tmp_path):
         rec["repo_kwargs"] = kwargs
         return rec["repo"]
 
-    def fake_browser(profile, cfg, root, notifier, site_profile, draft_only=False):
+    def fake_browser(profile, cfg, root, notifier, site_profile, draft_only=False,
+                     photo_failures=None):
         browser = MockBrowserAdapter(publish_url=URL, **rec.get("browser_kwargs", {}))
+        if photo_failures is not None and rec.get("photo_fail"):
+            photo_failures.append(rec["photo_fail"])  # 발행 중 사진 생성 실패 흉내
         rec["browsers"].append({"profile": profile, "config": cfg, "root": root,
                                 "draft_only": draft_only, "browser": browser})
         return browser
@@ -72,6 +83,10 @@ def wire(monkeypatch, tmp_path):
         return rec["notifier"]
 
     lock_dir = tmp_path / ".pipeline_b.lock"
+    # 사진 점검 기록·사진 보관은 임시 폴더로, 사진 받기는 가짜로(네트워크 없음)
+    monkeypatch.setattr(web_main, "PHOTO_CHECKS_PATH", tmp_path / "photo_checks.json")
+    monkeypatch.setattr(web_main, "AI_PHOTO_DIR", tmp_path / "ai")
+    monkeypatch.setattr(web_main, "pollinations_fetch", lambda key: (lambda prompt: b"jpeg"))
     monkeypatch.setattr(web_main.Config, "from_env", staticmethod(lambda: config))
     monkeypatch.setattr(web_main, "GoogleSheetsPostRepository", fake_repo)
     monkeypatch.setattr(web_main, "make_browser", fake_browser)
@@ -150,6 +165,38 @@ def test_로그인_만료면_1로_끝나고_자동_로그인은_하지_않는다
     assert web_main._publish_approved() == 1
     assert post.is_auto_publish_approved()
     assert "다시 로그인" in wire["notifier"].sent[-1][0]
+
+
+def test_AI_사진을_미리_만들지_않은_승인_글은_발행하지_않고_알린다(wire):
+    post = _post(2, "OAuth 개념", photos_ready=False)
+    wire["repo"] = InMemoryPostRepository([post])
+
+    assert web_main._publish_approved() == 0
+    assert wire["browsers"][0]["browser"].published_posts == []
+    assert post.is_auto_publish_approved()  # 승인은 남긴다 — 사진을 만들면 다음 실행 때 발행
+    message, level = wire["notifier"].sent[-1]
+    assert level == "WARNING" and NOT_PREPARED in message
+
+
+def test_발행_중_사진이_실패하면_기록하고_네이버_봇으로_알린다(wire):
+    prompt = plan_ai_photos("OAuth 개념", BODY, allows_ai_photos=True)[0].prompt
+    wire["photo_fail"] = (prompt, "402")
+    wire["repo"] = InMemoryPostRepository([_post(2, "OAuth 개념")])
+
+    assert web_main._publish_approved() == 0
+    alerts = [m for m, _ in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    assert len(alerts) == 1 and "402" in alerts[0] and prompt not in alerts[0]
+    check = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2)
+    assert [g.error_code for g in check.open_gaps] == ["402"]
+
+
+def test_사진_실패_기록이_깨져도_발행_결과는_그대로(monkeypatch):
+    class Broken:
+        def record_publish_failures(self, row, failures):
+            raise OSError("disk full")
+
+    web_main._record_photo_failures(Broken(), 2, [("p", "402")])  # 예외가 새지 않는다
+    web_main._record_photo_failures(None, 2, [("p", "402")])
 
 
 def test_네이버_설정이_빠졌으면_시트도_브라우저도_만들지_않고_멈춘다(wire):

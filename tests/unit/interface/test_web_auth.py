@@ -66,7 +66,10 @@ class TestLoginThrottle:
 def test_화면_CSP는_미리보기용_data_이미지만_더_허용한다():
     from src.interface.web.app import SECURITY_HEADERS
     csp = SECURITY_HEADERS["Content-Security-Policy"]
-    assert "img-src 'self' data:" in csp and "script-src 'none'" in csp
+    assert "img-src 'self' data:" in csp
+    # 스크립트는 같은 출처 파일(static/copy.js, #20)만 — 인라인·eval·외부 주소는 막힌다
+    script_src = next(d for d in csp.split(";") if d.strip().startswith("script-src"))
+    assert script_src.split() == ["script-src", "'self'"]
 
 
 def test_해시를_바꾸면_새_비밀번호만_통과한다():

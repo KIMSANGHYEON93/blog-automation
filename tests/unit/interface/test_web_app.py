@@ -39,7 +39,8 @@ def _post(row, keyword, status=PostStatus.PENDING, body_len=3500):
 class Harness:
     def __init__(self, publish=None, allowed_hosts=None, now=NOON, revise=None, hub_tab=None,
                  preview=None, preview_raw=False, photo_store=None,
-                 doc_capture=None, generate=None, auto_publish_time=None):
+                 doc_capture=None, generate=None, auto_publish_time=None,
+                 photo_desk=None, photos=None, repo=None):
         self.published_rows: list[int] = []
         published = _post(4, "Kafka 입문", PostStatus.PUBLISHED)
         published.published_url = "https://blog.tistory.com/4"
@@ -47,7 +48,7 @@ class Harness:
         hostile.published_url = "javascript:fetch('https://evil.example/'+document.cookie)"
         failed = _post(6, "실패 글", PostStatus.FAILED)
         failed.error_message = "본문 붙여넣기 실패"
-        self.repo = repo = InMemoryPostRepository([
+        self.repo = repo = repo or InMemoryPostRepository([
             _post(2, "OpenTelemetry 구축"),
             _post(3, "Istio <script>alert(1)</script>", body_len=10),
             published,
@@ -61,7 +62,7 @@ class Harness:
                                        url=f"https://blog.tistory.com/{row}")
 
         self.runner = PublishJobRunner(publish=publish or default_publish, revise=revise,
-                                       generate=generate)
+                                       generate=generate, photos=photos)
         app = create_app(
             authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
             list_posts=ListPostsUseCase(repo),
@@ -69,7 +70,7 @@ class Harness:
             secret_key="test-secret-key-0123456789",
             throttle=LoginThrottle(max_attempts=3, window_seconds=600),
             allowed_hosts=allowed_hosts,
-            edit_post=EditPostUseCase(repo),
+            edit_post=EditPostUseCase(repo, photo_gate=photo_desk.gate if photo_desk else None),
             clock=lambda: now,
             hub_tab=hub_tab,
             preview=preview,
@@ -77,6 +78,7 @@ class Harness:
             photo_store=photo_store,
             doc_capture=doc_capture,
             auto_publish_time=auto_publish_time,
+            photo_desk=photo_desk,
         )
         app.config["TESTING"] = True
         self.client = app.test_client()

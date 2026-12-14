@@ -24,11 +24,13 @@ from werkzeug.security import generate_password_hash
 from werkzeug.serving import run_simple
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
+from src.application.services.photo_gate import PhotoGate
 from src.application.use_cases.edit_post import EditPostUseCase
 from src.application.use_cases.generate_keywords_from_terms import (
     GenerateKeywordsFromTermsUseCase,
 )
 from src.application.use_cases.list_posts import ListPostsUseCase, PostSummary
+from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
 from src.application.use_cases.publish_approved_post import PublishApprovedPostUseCase
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
@@ -51,8 +53,10 @@ from src.infrastructure.browser.naver.adapter import (
     DRAFT_ONLY_MESSAGE,
     MAX_IMAGES,
 )
+from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos
 from src.infrastructure.browser.naver.doc_capture import capture_official_docs
-from src.infrastructure.browser.naver.images import save_photo
+from src.infrastructure.browser.naver.images import pollinations_fetch, save_photo
+from src.infrastructure.browser.naver.photo_cache import DEFAULT_AI_PHOTO_DIR, PhotoCache
 from src.infrastructure.browser.naver.preview import build_preview_html
 from src.infrastructure.browser.tistory_editor import set_site_profile
 from src.infrastructure.browser.tistory_render import render_tistory_html
@@ -60,6 +64,10 @@ from src.infrastructure.config import Config
 from src.infrastructure.locking.directory_lock import DirectoryPipelineLock
 from src.infrastructure.logging_setup import setup_logging
 from src.infrastructure.persistence.google_sheets_repo import GoogleSheetsPostRepository
+from src.infrastructure.persistence.json_photo_checks import (
+    DEFAULT_PHOTO_CHECKS_PATH,
+    JsonPhotoCheckStore,
+)
 from src.infrastructure.persistence.json_site_profile import JsonSiteProfileAdapter
 from src.infrastructure.persistence.sheets_brain_term_adapter import SheetsBrainTermAdapter
 from src.infrastructure.seo.naver_searchad import NaverSearchAdKeywordAdapter
@@ -82,6 +90,7 @@ from src.interface.web.password_reset import (
     PasswordChanger,
     reset_admin_password,
 )
+from src.interface.web.photos import PhotoDesk
 from src.interface.web.platform import (
     NAVER_AUTO_PUBLISH_TIME,
     PlatformProfile,
@@ -105,6 +114,9 @@ LOG_FILE = PROJECT_ROOT / "logs" / "dashboard-web.log"
 LIST_FRESH_SECONDS = 30
 LIST_MAX_STALE_SECONDS = 10 * 60
 HUB_LAUNCHD_LABEL = "com.blog-automation.dashboard-hub"
+# 네이버 AI 사진 미리 만들기(#20) — 로컬에만 둔다(시트 쓰기·스키마 변경 없음)
+AI_PHOTO_DIR = PROJECT_ROOT / DEFAULT_AI_PHOTO_DIR
+PHOTO_CHECKS_PATH = PROJECT_ROOT / DEFAULT_PHOTO_CHECKS_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -155,24 +167,58 @@ def _load_site_profile(config: Config) -> SiteProfile | None:
     return profile
 
 
+def _naver_photos(
+    config: Config, repo: GoogleSheetsPostRepository,
+) -> tuple[PhotoGate, PrepareAiPhotosUseCase]:
+    """네이버 AI 사진 점검(#20): 승인 전에 미리 만들고, 빠진 자리가 남으면 승인·발행을 막는다."""
+    photos = NaverAiPhotos(
+        pollinations_fetch(os.getenv("POLLINATIONS_API_KEY", "")), PhotoCache(AI_PHOTO_DIR),
+    )
+    checks = JsonPhotoCheckStore(PHOTO_CHECKS_PATH)
+    gate = PhotoGate(photos, checks)
+    prepare = PrepareAiPhotosUseCase(
+        repo, gate, photos, checks, naver_notifier(config), dashboard_url(os.environ),
+    )
+    return gate, prepare
+
+
+def _record_photo_failures(
+    prepare: PrepareAiPhotosUseCase | None, row_index: int, failures: list[tuple[str, str]],
+) -> None:
+    """발행 중 만들지 못한 AI 사진을 기록·알린다. 실패해도 발행 결과는 바꾸지 않는다."""
+    if prepare is None or not failures:
+        return
+    try:
+        prepare.record_publish_failures(row_index, failures)
+    except Exception:
+        logger.exception(f"발행 사진 실패 기록 중 오류: row={row_index}")
+
+
 def _build_publisher(  # type: ignore[no-untyped-def]
     config: Config, repo: GoogleSheetsPostRepository, profile: PlatformProfile,
+    photos: tuple[PhotoGate, PrepareAiPhotosUseCase] | None = None,
 ):
     # 티스토리 카테고리 해석용 프로필은 티스토리에서만 읽는다 (cli.py와 동일)
     site_profile = _load_site_profile(config) if profile.name == "tistory" else None
 
+    gate, prepare = photos if photos is not None else (None, None)
+
     def publish(row_index: int) -> ManualPublishResult:
+        failures: list[tuple[str, str]] = []
         use_case = PublishSelectedPostUseCase(
             repo=repo,
             browser=make_browser(
                 profile, config, PROJECT_ROOT, build_notification(), site_profile,
+                photo_failures=failures,
             ),
             enricher=InternalLinkEnricher(InternalLinkService()),
             quota=QuotaManager(daily_limit=profile.daily_limit),
             lock=DirectoryPipelineLock(LOCK_DIR),
+            photo_gate=gate,
         )
         logger.info(f"[{profile.name}] 수동 발행 시작: row={row_index}")
         result = use_case.execute(row_index)
+        _record_photo_failures(prepare, row_index, failures)
         if profile.name == "naver":
             notify_login_failure(result, naver_notifier(config), dashboard_url(os.environ))
         logger.info(
@@ -405,13 +451,14 @@ def _build_app(
         max_stale_seconds=LIST_MAX_STALE_SECONDS, name=f"{profile.name} 목록",
     )
     listing.warm()
+    photos = _naver_photos(config, repo) if profile.name == "naver" else None
     return create_app(
         authenticator=changer.authenticator,
         password_changer=changer,
         list_posts=ListPostsUseCase(repo, snapshot=lambda: _required(listing.get())),
         after_write=listing.invalidate,
         job_runner=PublishJobRunner(
-            publish=_build_publisher(config, repo, profile),
+            publish=_build_publisher(config, repo, profile, photos),
             draft=_build_drafter(config, repo, profile) if profile.name == "naver" else None,
             revise=_build_reviser(config, repo, profile),
             login=(
@@ -429,8 +476,9 @@ def _build_app(
                 lambda: _generation_snapshot(repo),
                 mark=repo.set_note,
             ),
+            photos=photos[1].execute if photos is not None else None,
         ),
-        edit_post=EditPostUseCase(repo),
+        edit_post=EditPostUseCase(repo, photo_gate=photos[0] if photos is not None else None),
         preview=(
             _naver_preview
             if profile.name == "naver"
@@ -462,6 +510,7 @@ def _build_app(
         ),
         # '자동 발행 승인' 버튼은 네이버만(#16) — launchd naver-publish가 이 시각에 발행한다
         auto_publish_time=NAVER_AUTO_PUBLISH_TIME if profile.name == "naver" else None,
+        photo_desk=PhotoDesk(*photos) if photos is not None else None,
     )
 
 
@@ -479,16 +528,22 @@ def _publish_approved() -> int:
         creds_path=config.google_creds, sheet_name=config.sheet_name,
         worksheet=profile.worksheet,
     )
+    gate, prepare = _naver_photos(config, repo)
+    failures: list[tuple[str, str]] = []
     selected = PublishSelectedPostUseCase(
         repo=repo,
-        browser=make_browser(profile, config, PROJECT_ROOT, build_notification(), None),
+        browser=make_browser(profile, config, PROJECT_ROOT, build_notification(), None,
+                             photo_failures=failures),
         enricher=InternalLinkEnricher(InternalLinkService()),
         quota=QuotaManager(daily_limit=profile.daily_limit),
         lock=DirectoryPipelineLock(LOCK_DIR),
+        photo_gate=gate,
     )
     result = PublishApprovedPostUseCase(
-        repo, selected, naver_notifier(config), dashboard_url(os.environ),
+        repo, selected, naver_notifier(config), dashboard_url(os.environ), photo_gate=gate,
     ).execute()
+    if result is not None:
+        _record_photo_failures(prepare, result.row_index, failures)
     if result is not None:
         logger.info(f"[naver] 자동 발행 결과: row={result.row_index} "
                     f"{result.outcome.value} — {result.message}")

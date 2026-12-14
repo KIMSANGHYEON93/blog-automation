@@ -250,3 +250,9 @@ td.num.wide:first-child { color: var(--muted); background: var(--head); text-ali
 @media (prefers-reduced-motion: reduce) {
   button:active { transform: none; }
 }
+
+/* AI 사진 빠진 자리 — 프롬프트 복사(#20) */
+.photo-gaps { padding-left: 20px; }
+.photo-gaps li { margin-bottom: 12px; }
+.copy-row { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.copy-row .prompt { flex: 1; min-width: 0; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }

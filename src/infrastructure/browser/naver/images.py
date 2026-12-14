@@ -13,7 +13,8 @@ from typing import Callable, Optional
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from src.infrastructure.image.pollinations_adapter import fetch_image
+from src.infrastructure.browser.naver.photo_cache import PhotoCache
+from src.infrastructure.image.pollinations_adapter import ImageFetchError, fetch_image
 
 logger = logging.getLogger(__name__)
 
@@ -181,17 +182,46 @@ def save_photo(data: bytes, directory: str | Path) -> str | None:
     return name
 
 
-def pollinations_image_fn(api_key: str) -> ImageFn:
-    def fetch(prompt: str) -> bytes | None:
+def pollinations_fetch(api_key: str) -> Callable[[str], bytes]:
+    """프롬프트 → 네이버가 받는 JPEG. 실패는 ImageFetchError(오류 코드 포함, #20)."""
+
+    def fetch(prompt: str) -> bytes:
         seed = int(hashlib.md5(prompt.encode()).hexdigest()[:8], 16) & 0x7FFFFFFF
-        try:
-            raw, _ = fetch_image(prompt, api_key, seed)  # 키 계정 402면 무료 주소로 다시
-        except Exception as e:
-            logger.warning(f"사진 생성 실패 — 사진 없이 계속: {e}")
-            return None
+        raw, _ = fetch_image(prompt, api_key, seed)  # 키 계정 402면 무료 주소로 다시
         data = reencode_jpeg(raw)
         if data is None:
-            logger.warning("사진 생성 응답을 이미지로 읽지 못함 — 사진 없이 계속")
+            raise ImageFetchError("이미지 아님", "사진 생성 응답을 이미지로 읽지 못함")
+        return data
+
+    return fetch
+
+
+def pollinations_image_fn(
+    api_key: str,
+    cache: PhotoCache | None = None,
+    failures: list[tuple[str, str]] | None = None,
+) -> ImageFn:
+    """발행용. 미리 만든 사진(cache)이 있으면 그것을 쓰고, 없으면 받아서 저장한다.
+
+    실패하면 그 자리는 비우고 발행을 계속한다 — 대신 (프롬프트, 오류 코드)를 failures에 남겨
+    호출부가 기록·알림한다(#20: 예전에는 경고 로그만 남기고 조용히 넘어갔다).
+    """
+    fetch_bytes = pollinations_fetch(api_key)
+
+    def fetch(prompt: str) -> bytes | None:
+        cached = cache.load(prompt) if cache is not None else None
+        if cached is not None:
+            return cached
+        try:
+            data = fetch_bytes(prompt)
+        except Exception as e:
+            code = e.code if isinstance(e, ImageFetchError) else type(e).__name__
+            logger.warning(f"사진 생성 실패({code}) — 사진 없이 계속: {e}")
+            if failures is not None:
+                failures.append((prompt, code))
+            return None
+        if cache is not None:
+            cache.store(prompt, data)
         return data
 
     return fetch

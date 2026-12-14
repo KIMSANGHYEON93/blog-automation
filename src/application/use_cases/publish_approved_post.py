@@ -17,6 +17,7 @@ import logging
 from datetime import datetime
 from typing import Protocol
 
+from src.application.services.photo_gate import PhotoGate
 from src.application.use_cases.publish_selected_post import (
     LOGIN_FAILED,
     NOT_APPROVED_MESSAGE,
@@ -47,16 +48,18 @@ class PublishApprovedPostUseCase:
         publisher: SelectedPublisher,
         notifier: NotificationPort,
         dashboard_url: str = "",
+        photo_gate: PhotoGate | None = None,
     ):
         self._repo = repo
         self._publisher = publisher
         self._notifier = notifier
         self._dashboard_url = dashboard_url
+        self._photo_gate = photo_gate  # 사진 빠짐이 남은 글은 고르지 않는다(#20)
 
     def execute(self) -> ManualPublishResult | None:
         """발행할 글이 없으면 None(브라우저를 열지 않는다). 있으면 1건의 결과."""
         approved = [p for p in self._repo.find_all() if p.is_auto_publish_approved()]
-        ready = [p for p in approved if not p.publish_blockers()]
+        ready = [p for p in approved if not self._blockers(p)]
         for post in approved:
             if post not in ready:
                 self._warn_blocked(post)
@@ -69,6 +72,12 @@ class PublishApprovedPostUseCase:
         result = self._publisher.execute(target.row_index, require_auto_publish_approval=True)
         self._notify(target, result, self._still_approved(target.row_index))
         return result
+
+    def _blockers(self, post: Post) -> list[str]:
+        blockers = post.publish_blockers()
+        if self._photo_gate is not None:
+            blockers += self._photo_gate.blockers(post)
+        return blockers
 
     def _still_approved(self, row_index: int) -> bool | None:
         """발행 뒤 승인이 남았는지 — 알림 문구는 실제 상태를 따른다(플랫폼 한도는 남긴다).
@@ -84,7 +93,7 @@ class PublishApprovedPostUseCase:
         return post is not None and post.is_auto_publish_approved()
 
     def _warn_blocked(self, post: Post) -> None:
-        reasons = ", ".join(post.publish_blockers())
+        reasons = ", ".join(self._blockers(post))
         self._send(
             f"{post.row_index}행 '{post.keyword}' 승인됐지만 발행 불가: {reasons}"
             " — 승인 유지, 고친 뒤 다음 실행 때 발행",

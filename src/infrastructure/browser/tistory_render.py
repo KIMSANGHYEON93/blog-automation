@@ -71,7 +71,7 @@ def render_tistory_html(
     if faq_ld_json:
         html_body = html_transformer.append_faq_schema(html_body, faq_ld_json)
 
-    # 반응형 + 성능 최적화 (img lazy/decoding, iframe lazy, preconnect)
+    # 반응형 + 성능 최적화 (img lazy/decoding, iframe lazy, dns-prefetch)
     html_body = optimize_html(html_body)
     html_body = apply_inline_styles(html_body)
     # 모바일 시스템 글꼴 <style>은 최적화·스타일러 뒤에 넣는다 — 파서가 블록을 다시 쓰지 않게

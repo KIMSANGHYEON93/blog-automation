@@ -85,18 +85,26 @@ def _leading_image(soup: BeautifulSoup) -> Tag | None:
     모바일(/m/) LCP는 제목 텍스트라서 그 아래 이미지에 높은 우선순위를 주면
     첫 페인트와 대역폭을 다툰다. 맨 앞 이미지(히어로)만 LCP 후보로 본다.
     """
-    container = soup.body or soup
+    return _first_block_image(soup.body or soup)
+
+
+def _first_block_image(container: Tag | BeautifulSoup) -> Tag | None:
+    """container의 첫 의미 있는 자식이 이미지이거나, 그 자식 안에서 다시 그럴 때만 이미지.
+
+    래퍼(div·section·figure·p 등)는 안으로 내려가 같은 규칙을 적용한다(#19) —
+    `<div><p>요약</p><p><img></p></div>`처럼 깊은 곳의 이미지는 맨 앞이 아니다.
+    맨 앞 텍스트·HTML 주석은 이미지가 아니므로 None.
+    """
     for node in container.children:
         if not isinstance(node, Tag):
             if str(node).strip():
-                return None  # 맨 앞이 맨 텍스트
+                return None  # 맨 앞이 텍스트나 주석
             continue
         if node.name in _SKIP_LEADING_TAGS:
             continue
         if node.name == "img":
             return node
-        found = node.find("img")
-        return found if isinstance(found, Tag) else None
+        return _first_block_image(node)
     return None
 
 

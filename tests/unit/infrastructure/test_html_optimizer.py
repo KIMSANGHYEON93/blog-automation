@@ -115,6 +115,28 @@ class TestLcpHints:
         result = optimize_html(html)
         assert 'fetchpriority="high"' in result
 
+    def test_래퍼_div_안_첫_문단이_텍스트면_깊은_이미지에_fetchpriority_없음(self):
+        """#19: 첫 블록이 래퍼여도 그 안의 첫 의미 있는 블록을 본다."""
+        html = '<div><p>요약</p><p><img src="a.jpg"></p></div>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_래퍼_div_안_첫_블록이_이미지면_fetchpriority(self):
+        html = '<div>\n<figure><img src="hero.jpg"></figure><p>요약</p></div>'
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_겹친_래퍼도_첫_블록이_텍스트면_없음(self):
+        html = '<div><section><h2>소제목</h2><p><img src="a.jpg"></p></section></div>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_맨_앞_HTML_주석이_있으면_붙이지_않는다(self):
+        """기존 동작 유지: 주석으로 시작하는 본문은 맨 앞 이미지로 보지 않는다."""
+        html = '<!-- 메모 --><p><img src="hero.jpg"></p>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
     def test_첫_이미지에_lazy를_새로_붙이지_않는다(self):
         """맨 앞이 아니어도 첫 화면일 수 있으므로 lazy는 붙이지 않는다(기존 동작 유지)."""
         html = '<p>요약</p><p><img src="a.jpg"></p>'

@@ -492,6 +492,7 @@ def _build_app(
         secret_key=settings.secret_key,
         throttle=throttle,
         secure_cookies=settings.secure_cookies,
+        remember_days=settings.remember_days,
         allowed_hosts=settings.allowed_hosts,
         brand_label=profile.label,
         relogin_label=profile.relogin_label,

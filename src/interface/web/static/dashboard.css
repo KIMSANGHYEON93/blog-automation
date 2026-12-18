@@ -78,6 +78,8 @@ input, select {
 }
 input:focus, select:focus { outline: 3px solid var(--mark); outline-offset: 0; border-color: var(--ink); }
 input[type="file"] { height: auto; padding: 8px; }
+input[type="checkbox"] { width: auto; height: auto; margin: 0 6px 0 0; vertical-align: middle; }
+.login label.remember { font-weight: 400; }
 button {
   height: 36px; padding: 0 16px; font: inherit; font-size: 14px; font-weight: 700; color: var(--ink);
   background: var(--card); border: 2px solid var(--ink); border-radius: 0; cursor: pointer;

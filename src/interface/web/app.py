@@ -45,6 +45,8 @@ from src.interface.web.generation import N8N_TIMEOUT_SECONDS
 from src.interface.web.jobs import JobState, PublishJobRunner
 from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, PasswordChanger
 from src.interface.web.photos import PhotoDesk, register_photo_routes
+from src.interface.web.session_lifetime import REMEMBER_KEY, RememberAwareSessionInterface
+from src.interface.web.settings import DEFAULT_REMEMBER_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +154,7 @@ def create_app(
     throttle: LoginThrottle | None = None,
     secure_cookies: bool = False,
     session_hours: int = 8,
+    remember_days: int = DEFAULT_REMEMBER_DAYS,  # '로그인 상태 유지' 체크 시(#25)
     allowed_hosts: frozenset[str] | None = None,
     brand_label: str = "통합 블로그 포탈",
     relogin_label: str = "다시 로그인",
@@ -177,6 +180,8 @@ def create_app(
     if password_changer is not None and password_changer.authenticator is not authenticator:
         # 다른 인증기를 쓰면 바꾼 뒤에도 이 앱은 옛 비밀번호로 로그인된다
         raise ValueError("password_changer는 이 앱과 같은 인증기를 써야 합니다")
+    if remember_days < 1:
+        raise ValueError("remember_days는 1일 이상이어야 합니다")
     if hub_tab is not None and hub_tab not in {key for key, _, _ in HUB_TABS}:
         raise ValueError(f"알 수 없는 탭: {hub_tab}")
     app = Flask(__name__)
@@ -189,15 +194,20 @@ def create_app(
         SESSION_COOKIE_SAMESITE="Strict",
         SESSION_COOKIE_SECURE=secure_cookies,
         SESSION_COOKIE_PATH="/",
-        PERMANENT_SESSION_LIFETIME=timedelta(hours=session_hours),
+        # 앱 기간은 긴 쪽(유지). 체크하지 않은 세션의 8시간은 session_interface가 지킨다(#25)
+        PERMANENT_SESSION_LIFETIME=max(
+            timedelta(days=remember_days), timedelta(hours=session_hours),
+        ),
         # 폰 사진 업로드(보통 2~5MB)가 들어가게. 본문 폼은 한글 3만 자도 1MB 미만
         # ponytail: 전체 요청 공통 한도 — 로그인 폼도 15MB까지 받는다. 127.0.0.1·tailnet 전용이라 둠
         MAX_CONTENT_LENGTH=15 * 1024 * 1024,
     )
+    app.session_interface = RememberAwareSessionInterface(timedelta(hours=session_hours))
     login_throttle = throttle or LoginThrottle()
     _register_guards(app, allowed_hosts, brand_label)
     if after_write is not None:
         _register_after_write(app, after_write)
+    app.jinja_env.globals["remember_days"] = remember_days
     app.jinja_env.globals["relogin_label"] = relogin_label
     app.jinja_env.globals["approve_hint"] = approve_hint
     app.jinja_env.globals["daily_limit"] = daily_limit  # 목록 상단 발행 현황(없으면 숨김)
@@ -370,6 +380,8 @@ def _register_auth_routes(
         throttle.reset(client)
         session.clear()  # 세션 고정 공격 방지: 로그인 시 새 세션
         session["admin"] = username
+        if request.form.get("remember"):  # '로그인 상태 유지' — 기간은 session_interface가 고른다
+            session[REMEMBER_KEY] = True
         session.permanent = True
         _csrf_token()
         return redirect(url_for("index"))

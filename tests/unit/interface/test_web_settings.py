@@ -95,3 +95,21 @@ class TestDashboardSettings:
     def test_secure_cookie_옵션(self):
         settings = DashboardSettings.from_env(_env(DASHBOARD_SECURE_COOKIES="true"))
         assert settings.secure_cookies is True
+
+
+class TestRememberDays:
+    """#25 '로그인 상태 유지' 기간 — DASHBOARD_REMEMBER_DAYS, 기본 30일."""
+
+    def test_기본은_30일(self):
+        assert DashboardSettings.from_env(_env()).remember_days == 30
+
+    def test_환경변수로_바꾼다(self):
+        assert DashboardSettings.from_env(_env(DASHBOARD_REMEMBER_DAYS=" 14 ")).remember_days == 14
+
+    @pytest.mark.parametrize("raw", ["0", "-3", "366", "한달", "1.5"])
+    def test_범위_밖이거나_숫자가_아니면_시작하지_않는다(self, raw):
+        with pytest.raises(SettingsError, match="DASHBOARD_REMEMBER_DAYS"):
+            DashboardSettings.from_env(_env(DASHBOARD_REMEMBER_DAYS=raw))
+
+    def test_빈_값은_기본값(self):
+        assert DashboardSettings.from_env(_env(DASHBOARD_REMEMBER_DAYS="")).remember_days == 30

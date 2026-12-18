@@ -7,6 +7,8 @@ from dataclasses import dataclass
 REQUIRED = ("DASHBOARD_ADMIN_USER", "DASHBOARD_ADMIN_PASSWORD_HASH", "DASHBOARD_SECRET_KEY")
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_SECRET_LENGTH = 32
+DEFAULT_REMEMBER_DAYS = 30  # '로그인 상태 유지' 기간(#25) — DASHBOARD_REMEMBER_DAYS
+MAX_REMEMBER_DAYS = 365
 # werkzeug generate_password_hash 형식: "<method>:<params>$<salt>$<hash>"
 HASH_PREFIXES = ("scrypt:", "pbkdf2:")
 
@@ -28,6 +30,7 @@ class DashboardSettings:
     port: int = 8787
     secure_cookies: bool = False
     extra_hosts: frozenset[str] = frozenset()  # tailscale serve 등 HTTPS 프록시가 보내는 Host
+    remember_days: int = DEFAULT_REMEMBER_DAYS
 
     @property
     def allowed_hosts(self) -> frozenset[str] | None:
@@ -72,6 +75,7 @@ class DashboardSettings:
             port=_parse_port(env.get("DASHBOARD_PORT", "8787")),
             secure_cookies=secure_cookies,
             extra_hosts=extra_hosts,
+            remember_days=_parse_remember_days(env.get("DASHBOARD_REMEMBER_DAYS", "")),
         )
 
 
@@ -85,6 +89,19 @@ def _validate_remote(host: str, env: Mapping[str, str], secure_cookies: bool) ->
         raise SettingsError(
             "외부 바인딩(HTTPS 프록시 뒤)에서는 DASHBOARD_SECURE_COOKIES=true가 필요합니다",
         )
+
+
+def _parse_remember_days(raw: str) -> int:
+    raw = raw.strip()
+    if not raw:
+        return DEFAULT_REMEMBER_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        raise SettingsError(f"DASHBOARD_REMEMBER_DAYS가 정수가 아님: {raw!r}") from None
+    if not 1 <= days <= MAX_REMEMBER_DAYS:
+        raise SettingsError(f"DASHBOARD_REMEMBER_DAYS 범위 오류(1~{MAX_REMEMBER_DAYS}): {days}")
+    return days
 
 
 def _parse_port(raw: str) -> int:

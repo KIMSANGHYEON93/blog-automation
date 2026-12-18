@@ -12,6 +12,10 @@
     <label>비밀번호
       <input name="password" type="password" autocomplete="current-password" required>
     </label>
+    <label class="remember">
+      <input type="checkbox" name="remember" value="on">
+      로그인 상태 유지 <small>(이 기기에서 {{ remember_days }}일, 체크하지 않으면 8시간)</small>
+    </label>
     <button type="submit" class="primary">로그인</button>
   </form>
 </section>

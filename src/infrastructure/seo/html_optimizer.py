@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlparse
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 
 def optimize_html(html: str) -> str:
@@ -15,7 +15,7 @@ def optimize_html(html: str) -> str:
 
     적용 항목:
     - <img>: decoding="async", 두 번째부터 loading="lazy"
-    - <img>: 본문 맨 앞 이미지만 fetchpriority="high"(#13)
+    - <img>: 본문 맨 앞 이미지만 fetchpriority="high"(#13), 나머지는 기존 값도 지움(#21)
     - <img>: width/height 미지정 시 max-width:100% 스타일
     - <iframe>: loading="lazy"
     - 외부 오리진: rel="dns-prefetch" 힌트(preconnect·preload는 만들지 않는다, #13)
@@ -27,11 +27,15 @@ def optimize_html(html: str) -> str:
     all_imgs = soup.find_all("img")
     lead_img = _leading_image(soup)
     for idx, img in enumerate(all_imgs):
+        if img is lead_img:
+            img["fetchpriority"] = "high"
+        elif img.has_attr("fetchpriority"):
+            # n8n inject_images.js가 첫 H2 앞 히어로에 high를 미리 심는다 —
+            # 맨 앞이 아니면 지워 제목(모바일 LCP)과 대역폭을 다투지 않게 한다(#21)
+            del img["fetchpriority"]
         if idx == 0:
             if img.get("loading") == "lazy":
                 del img["loading"]
-            if img is lead_img:
-                img["fetchpriority"] = "high"
         elif not img.get("loading"):
             img["loading"] = "lazy"
         if not img.get("decoding"):
@@ -91,20 +95,36 @@ def _leading_image(soup: BeautifulSoup) -> Tag | None:
 def _first_block_image(container: Tag | BeautifulSoup) -> Tag | None:
     """container의 첫 의미 있는 자식이 이미지이거나, 그 자식 안에서 다시 그럴 때만 이미지.
 
-    래퍼(div·section·figure·p 등)는 안으로 내려가 같은 규칙을 적용한다(#19) —
+    래퍼(div·section·figure·p·a 등)는 안으로 내려가 같은 규칙을 적용한다(#19) —
     `<div><p>요약</p><p><img></p></div>`처럼 깊은 곳의 이미지는 맨 앞이 아니다.
-    맨 앞 텍스트·HTML 주석은 이미지가 아니므로 None.
+    공백 문자열과 `_SKIP_LEADING_TAGS`만 건너뛰고, 그 밖의 것이 이미지보다 앞에 있으면
+    None이다: 텍스트, HTML 주석(빈 `<!---->` 포함), br 같은 빈 요소(#21).
+    애매하면 우선순위를 주지 않는 쪽으로 판정한다 — 빼먹으면 기본 우선순위로 받을 뿐이지만,
+    잘못 주면 모바일 LCP인 제목과 대역폭을 다툰다(#13).
+    중첩이 아무리 깊어도 RecursionError가 나지 않게 반복문으로 내려간다(#21).
     """
+    current: Tag | BeautifulSoup = container
+    while True:
+        node = _first_meaningful_child(current)
+        if node is None:
+            return None
+        if node.name == "img":
+            return node
+        current = node
+
+
+def _first_meaningful_child(container: Tag | BeautifulSoup) -> Tag | None:
+    """건너뛸 것을 뺀 첫 자식 태그. 앞에 텍스트·주석이 오거나 자식이 없으면 None."""
     for node in container.children:
+        if isinstance(node, Comment):
+            return None  # 주석은 내용과 상관없이 멈춘다(빈 주석 포함)
         if not isinstance(node, Tag):
             if str(node).strip():
-                return None  # 맨 앞이 텍스트나 주석
+                return None  # 맨 앞이 텍스트
             continue
         if node.name in _SKIP_LEADING_TAGS:
             continue
-        if node.name == "img":
-            return node
-        return _first_block_image(node)
+        return node
     return None
 
 

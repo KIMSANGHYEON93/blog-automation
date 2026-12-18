@@ -1,6 +1,8 @@
 """HTML 최적화 모듈 테스트."""
 from __future__ import annotations
 
+from bs4 import BeautifulSoup
+
 from src.infrastructure.seo.html_optimizer import optimize_html, validate_responsive
 
 
@@ -134,6 +136,75 @@ class TestLcpHints:
     def test_맨_앞_HTML_주석이_있으면_붙이지_않는다(self):
         """기존 동작 유지: 주석으로 시작하는 본문은 맨 앞 이미지로 보지 않는다."""
         html = '<!-- 메모 --><p><img src="hero.jpg"></p>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_빈_HTML_주석도_다른_주석과_같이_붙이지_않는다(self):
+        """#21: 주석은 내용과 상관없이 맨 앞 판정을 멈춘다(빈 주석 `<!---->`도 같다)."""
+        html = '<!----><p><img src="hero.jpg"></p>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_링크로_감싼_맨_앞_이미지는_fetchpriority(self):
+        html = '<p><a href="https://example.com"><img src="hero.jpg"></a></p><p>본문</p>'
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_figure_안_링크로_감싼_맨_앞_이미지는_fetchpriority(self):
+        html = (
+            '<figure><a href="https://example.com"><img src="hero.jpg"></a>'
+            "<figcaption>설명</figcaption></figure><p>본문</p>"
+        )
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_br_앞의_이미지는_맨_앞으로_본다(self):
+        html = '<p><img src="hero.jpg"><br>사진 설명</p><p>본문</p>'
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_br_뒤의_이미지는_맨_앞으로_보지_않는다(self):
+        """#21: br은 화면에 줄을 만드는 요소라 텍스트·주석처럼 판정을 멈춘다."""
+        html = '<p><br><img src="hero.jpg"></p>'
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_아주_깊은_중첩도_RecursionError_없이_맨_앞_이미지를_찾는다(self):
+        depth = 1500
+        html = "<div>" * depth + '<img src="hero.jpg">' + "</div>" * depth
+        result = optimize_html(html)
+        assert result.count('fetchpriority="high"') == 1
+
+    def test_아주_깊은_중첩_맨_앞이_텍스트면_없음(self):
+        depth = 1500
+        html = "<div>" * depth + '요약<img src="a.jpg">' + "</div>" * depth
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_맨_앞이_아닌_히어로에_미리_심은_fetchpriority는_지운다(self):
+        """#21 A안: n8n inject_images.js가 첫 H2 앞 히어로에 high를 미리 심는다."""
+        html = (
+            '<p class="lead">요약</p>'
+            '<figure><img src="hero.jpg" fetchpriority="high"></figure>'
+            "<h2>소제목</h2><p>본문</p>"
+        )
+        result = optimize_html(html)
+        assert "fetchpriority" not in result
+
+    def test_맨_앞_이미지에_미리_심은_fetchpriority는_유지한다(self):
+        html = (
+            '<figure><img src="hero.jpg" fetchpriority="high"></figure>'
+            '<p>요약</p><p><img src="b.jpg" fetchpriority="high"></p>'
+        )
+        imgs = BeautifulSoup(optimize_html(html), "html.parser").find_all("img")
+        assert [img.get("fetchpriority") for img in imgs] == ["high", None]
+
+    def test_맨_앞이_텍스트면_모든_이미지의_fetchpriority를_지운다(self):
+        html = (
+            "<p>요약</p>"
+            '<p><img src="a.jpg" fetchpriority="high"></p>'
+            '<p><img src="b.jpg" fetchpriority="low"></p>'
+        )
         result = optimize_html(html)
         assert "fetchpriority" not in result
 

@@ -25,7 +25,7 @@ class PhotoDesk:
     """대시보드가 쓰는 사진 점검 창구 — 화면 상태와 해제."""
 
     def __init__(self, gate: PhotoGate, prepare: PrepareAiPhotosUseCase):
-        self.gate = gate  # EditPostUseCase(자동 발행 승인 차단)에도 같은 것을 넘긴다
+        self.gate = gate  # 자동 발행 대상 선택(PublishReadyPostUseCase)도 같은 기준을 쓴다
         self._prepare = prepare
 
     def status(self, post: PostSummary) -> PhotoStatus | None:
@@ -64,7 +64,7 @@ def register_photo_routes(
             abort(404)
         if desk.resolve_without_photo(row_index):
             flash("빠진 사진 없이 진행합니다 — 그 자리는 비운 채 발행됩니다. "
-                  "이제 자동 발행 승인·발행할 수 있습니다.", "success")
+                  "이제 발행할 수 있습니다(자동 발행 대상).", "success")
         else:
             flash("해제할 빠진 사진이 없습니다.", "info")
         return redirect(url_for("post_detail", row_index=row_index))

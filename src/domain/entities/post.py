@@ -5,8 +5,11 @@ import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from src.domain.exceptions import AutoPublishNotAllowedError, InvalidStatusTransitionError
-from src.domain.services.experience_note import EXPERIENCE_PLACEHOLDER
+from src.domain.exceptions import InvalidStatusTransitionError
+from src.domain.services.experience_marker import (
+    leftover_placeholders,
+    strip_experience_placeholder,
+)
 from src.domain.services.photo_markers import CAPTURE_CAPTION, strip_photo_markers
 from src.domain.services.photo_policy import allows_ai_photos, allows_doc_captures
 from src.domain.value_objects.post_content import PostContent
@@ -17,8 +20,6 @@ MIN_CONTENT_LENGTH = 3000
 # 아니다 — 이미 올라갔을 수 있어 다시 발행하면 중복 글이 된다. 관리자가 블로그를 확인한 뒤 되돌린다
 PUBLISH_UNCONFIRMED = "발행 여부 수동 확인 필요"
 MIN_QUALITY_SCORE = 70
-# 네이버 초안의 경험 자리 표시(EXPERIENCE_PLACEHOLDER)가 남아 있으면 검수를 건너뛴 AI 글이라
-# 어느 플랫폼에도 발행하지 않는다(네이버 AI 콘텐츠 가이드 2026-05)
 
 
 def body_fingerprint(markdown: str) -> str:
@@ -62,8 +63,6 @@ class Post:
     approved_body_hash: str = ""  # 관리자가 '검수 승인'을 누른 본문의 지문 (명시적 기록)
     verification_note: str = ""  # 검증 LLM 의견 + 틀렸다고 본 문장 — 화면 표시용, 저장하지 않음
     content_type: str = ""  # 시트 D열 콘텐츠유형 — 읽기만 한다(n8n 프롬프트 분기·사진 규칙)
-    # 자동 발행 승인(#16, 시트 AN열 발행승인지문): "<본문 지문>|<승인 ISO 시각>". 비면 미승인
-    auto_publish_approval: str = ""
 
     @property
     def allows_ai_photos(self) -> bool:
@@ -86,7 +85,6 @@ class Post:
         self.status = PostStatus.PUBLISHED
         self.published_url = url
         self.published_at = datetime.now()
-        self.auto_publish_approval = ""  # 승인은 발행 1회분
         if entry_id:
             self.entry_id = entry_id
 
@@ -94,7 +92,6 @@ class Post:
         """PUBLISHING → FAILED with reason (truncated to 200 chars)."""
         self.status = PostStatus.FAILED
         self.error_message = reason[:200]
-        self.auto_publish_approval = ""  # 실패한 글은 사람이 다시 보고 승인해야 한다
 
     def reset_to_pending(self) -> None:
         """Ghost recovery: PUBLISHING → PENDING."""
@@ -148,7 +145,6 @@ class Post:
         self.error_message = ""
         self.verified_body_hash = ""  # n8n이 새 본문과 새 점수를 쓴다
         self.approved_body_hash = ""
-        self.auto_publish_approval = ""
 
     def publish_tags(self, max_tags: int = 5) -> list[str]:
         """발행에 쓸 태그. n8n이 tags를 빠뜨리면 태그 없이 발행되던 문제 때문에,
@@ -167,31 +163,37 @@ class Post:
                 tags.append(tag)
         return tags[:max_tags]
 
-    def publish_blockers(self) -> list[str]:
+    def publish_blockers(self, strict_placeholders: bool = False) -> list[str]:
         """새 글 발행을 막는 사유(비면 발행 가능). 자동·수동 발행과 대시보드 표시가 같이 쓴다.
 
-        길이는 블로그에 보이는 글자만 센다(사진 표시 제외). 자리표시를 채우거나 길이를
-        맞추는 일은 하지 않는다 — 막고 사유만 알린다.
+        길이는 블로그에 보이는 글자만 센다(사진 표시·예전 '직접 해 보니' 표시 줄 제외, #28).
+        길이를 맞추는 일은 하지 않는다 — 막고 사유만 알린다.
         """
         reasons: list[str] = []
         if self.status != PostStatus.PENDING:
             reasons.append(f"발행대기 상태가 아님 (현재: {self.status.value})")
-        reasons += self._content_blockers()
-        visible = strip_photo_markers(self._body())
+        reasons += self._content_blockers(strict_placeholders)
+        visible = strip_experience_placeholder(strip_photo_markers(self._body()))
         if visible.strip() and len(visible) < MIN_CONTENT_LENGTH:
             reasons.append(f"본문 {len(visible)}자 < 최소 {MIN_CONTENT_LENGTH}자")
         if self.quality_score < MIN_QUALITY_SCORE:
             reasons.append(f"품질 점수 {self.quality_score} < {MIN_QUALITY_SCORE}")
         return reasons
 
-    def _content_blockers(self) -> list[str]:
-        """새 발행·수정 발행 모두에 적용하는 본문 규칙."""
+    def _content_blockers(self, strict_placeholders: bool = False) -> list[str]:
+        """새 발행·수정 발행 모두에 적용하는 본문 규칙.
+
+        strict_placeholders: 사진 표시가 아닌 [[…]] 자리표시가 남으면 막는다 — 네이버만(#28).
+        티스토리 IT 글은 [[1]]·코드 같은 진짜 표기가 많아 넣지 않는다.
+        """
         body = self._body()
         reasons: list[str] = []
-        if not strip_photo_markers(body).strip():
+        visible = strip_experience_placeholder(strip_photo_markers(body))
+        if not visible.strip():
             reasons.append("본문 없음")
-        if EXPERIENCE_PLACEHOLDER in body:
-            reasons.append(f"'{EXPERIENCE_PLACEHOLDER}' 자리를 실제 경험으로 채우지 않음")
+        leftovers = leftover_placeholders(visible) if strict_placeholders else []
+        if leftovers:
+            reasons.append(f"자리표시가 본문에 남음: {', '.join(leftovers[:3])}")
         if self.verification_stale():
             reasons.append("본문이 바뀌어 재검증 필요 (검수 승인 또는 다시 생성)")
         return reasons
@@ -214,7 +216,6 @@ class Post:
         """발행을 시도했지만 결과를 모른다 — 발행실패로 두고 관리자 확인을 요구한다."""
         self.status = PostStatus.FAILED
         self.error_message = f"{PUBLISH_UNCONFIRMED}: {detail}"[:200]
-        self.auto_publish_approval = ""  # 올라갔을 수 있다 — 자동 재발행 금지
 
     def is_publish_unconfirmed(self) -> bool:
         return self.status == PostStatus.FAILED and PUBLISH_UNCONFIRMED in self.error_message
@@ -251,38 +252,6 @@ class Post:
         """관리자 수동 승인 — 지금 본문에만 유효하다. 점수는 바꾸지 않는다."""
         self.approved_body_hash = body_fingerprint(self._body())
 
-    def approve_for_auto_publish(self, now: datetime) -> None:
-        """자동 발행 승인(#16) — 지금 본문에만 유효하다. 발행을 막는 사유가 있으면 거부한다.
-
-        점수·검증 지문은 바꾸지 않는다: 승인은 게이트를 넘는 수단이 아니다.
-        """
-        blockers = self.publish_blockers()
-        if blockers:
-            raise AutoPublishNotAllowedError(blockers)
-        fingerprint = body_fingerprint(self._body())
-        self.auto_publish_approval = f"{fingerprint}|{now.isoformat(timespec='seconds')}"
-
-    def revoke_auto_publish(self) -> None:
-        self.auto_publish_approval = ""
-
-    def auto_publish_approved_at(self) -> datetime | None:
-        """승인 시각(먼저 승인된 글부터 발행). 값이 없거나 깨졌으면 None."""
-        _, _, stamp = self.auto_publish_approval.partition("|")
-        try:
-            return datetime.fromisoformat(stamp) if stamp else None
-        except ValueError:
-            return None
-
-    def is_auto_publish_approved(self) -> bool:
-        """발행대기 + 승인 지문이 지금 본문과 같고 승인 시각이 읽힐 때만 참."""
-        fingerprint, _, _ = self.auto_publish_approval.partition("|")
-        return (
-            self.status == PostStatus.PENDING
-            and bool(fingerprint)
-            and fingerprint == body_fingerprint(self._body())
-            and self.auto_publish_approved_at() is not None
-        )
-
     def verification_stale(self) -> bool:
         if not self.verified_body_hash:
             return False
@@ -296,7 +265,7 @@ class Post:
         self.status = PostStatus.REVISION_PENDING
         self.error_message = "이전 실행 중단으로 자동 복구됨"
 
-    def revision_blockers(self) -> list[str]:
+    def revision_blockers(self, strict_placeholders: bool = False) -> list[str]:
         """수정 발행을 막는 사유. 본문 규칙은 새 발행과 같고, 길이·품질 점수는 보지 않는다
         (이미 올라간 예전 글은 점수 칸이 비어 있어 자동 수정이 모두 막힌다)."""
         reasons: list[str] = []
@@ -304,7 +273,7 @@ class Post:
             reasons.append(f"수정대기 상태가 아님 (현재: {self.status.value})")
         if not self.entry_id:
             reasons.append("글 번호 없음")
-        return reasons + self._content_blockers()
+        return reasons + self._content_blockers(strict_placeholders)
 
     def is_revisable(self) -> bool:
         return not self.revision_blockers()

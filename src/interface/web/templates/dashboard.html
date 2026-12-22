@@ -1,5 +1,19 @@
 {% extends "base.html" %}
 {% block content %}
+{% if pause_reason %}
+<section class="notice notice-error" role="alert">
+  <strong>네이버 자동 발행 중단</strong>
+  <p>{{ pause_reason }}</p>
+  {% if pause_id %}
+  <form method="post" action="{{ url_for('resume_auto_publish') }}">
+    <input type="hidden" name="pause_id" value="{{ pause_id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">자동 발행 재개</button>
+    다음 예약 시각부터 일일 한도와 품질 검사를 적용합니다. 수동 발행에 성공해도 재개됩니다.
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 {% if active_job %}
 <div class="notice notice-info">
   {{ job_labels[active_job.kind] }}{% if active_job.kind not in ("generate", "login") %}({{ active_job.row_index }}행){% endif %} 진행 중 —
@@ -81,7 +95,7 @@
             <div class="kw">{{ post.keyword }}</div>
             <div class="sub">{{ post.title }}</div>
           </td>
-          <td><span class="badge badge-{{ post.status.name|lower }}">{{ post.status.value }}</span>{% if auto_publish_time and post.auto_publish_approved %}<div class="sub">자동 발행 예정 {{ auto_publish_time }}</div>{% endif %}{% if photo_check_enabled %}{% set ps = photo_status(post) %}{% if ps and ps.open_gaps %}<div class="sub error-text">사진 {{ ps.open_gaps|length }}장 빠짐</div>{% endif %}{% endif %}</td>
+          <td><span class="badge badge-{{ post.status.name|lower }}">{{ post.status.value }}</span>{% if not pause_reason and auto_publish_time and post.status.name == 'PENDING' and post.can_publish %}<div class="sub">자동 발행 대상(하루 1건 {{ auto_publish_time }}, 위쪽 행부터)</div>{% endif %}{% if photo_check_enabled %}{% set ps = photo_status(post) %}{% if ps and ps.open_gaps %}<div class="sub error-text">사진 {{ ps.open_gaps|length }}장 빠짐</div>{% endif %}{% endif %}</td>
           <td class="num wide">{{ "{:,}".format(post.body_length) }}</td>
           <td class="num wide">{{ post.quality_score }}</td>
           <td class="sub wide">

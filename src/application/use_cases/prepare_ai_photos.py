@@ -1,8 +1,8 @@
-"""PrepareAiPhotosUseCase — 승인 전에 네이버 글의 AI 사진을 미리 만든다(#20).
+"""PrepareAiPhotosUseCase — 발행 전에 네이버 글의 AI 사진을 미리 만든다(#20, #28 자동 발행).
 
 자리마다 사진을 만들어 발행 때 쓰게 저장하고, 실패한 자리(소제목·프롬프트·오류 코드)를
 로컬 기록에 남긴 뒤 텔레그램으로 한 번 알린다. 시트에는 쓰지 않는다.
-빠진 자리가 남은 글은 PhotoGate가 자동 발행 승인·수동 발행을 막는다.
+빠진 자리가 남은 글은 PhotoGate가 자동 발행·수동 발행을 막는다.
 """
 from __future__ import annotations
 
@@ -50,7 +50,8 @@ class PrepareAiPhotosUseCase:
         self._dashboard_url = dashboard_url
         self._clock = clock
 
-    def execute(self, row_index: int) -> ManualPublishResult:
+    def execute(self, row_index: int, alert: bool = True) -> ManualPublishResult:
+        """alert=False: 빠짐 알림은 부른 쪽(11:00 자동 발행)이 보낸다 — 2통 방지(#28)."""
         post = self._find(row_index)
         if post is None:
             return ManualPublishResult.rejected(row_index, f"{row_index}행 게시물을 찾을 수 없음")
@@ -65,8 +66,9 @@ class PrepareAiPhotosUseCase:
             code = self._photos.prepare(slot)
             if code:
                 gaps.append(PhotoGap(slot.heading, slot.prompt, code))
+        plan = plan_fingerprint(slots)
         saved = self._save(row_index, PhotoCheck(
-            plan_fingerprint(slots), tuple(gaps), self._now(),
+            plan, tuple(gaps), self._now(), attempts=self._attempts(row_index, plan, gaps),
         ))
         if not gaps and not saved:
             return ManualPublishResult.failed(
@@ -79,9 +81,10 @@ class PrepareAiPhotosUseCase:
             return ManualPublishResult(
                 ManualPublishOutcome.PREPARED, row_index,
                 f"AI 사진 {len(slots)}장을 미리 만들었습니다 — "
-                "이제 자동 발행 승인·발행할 수 있습니다",
+                "이제 발행할 수 있습니다(11:00 자동 발행 대상)",
             )
-        self._alert(post, gaps)
+        if alert:
+            self._alert(post, gaps)
         codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
         return ManualPublishResult.failed(
             row_index,
@@ -119,6 +122,19 @@ class PrepareAiPhotosUseCase:
         merged = known + [gap for gap in new if gap.prompt not in {k.prompt for k in known}]
         self._save(row_index, PhotoCheck(plan_fingerprint(slots), tuple(merged), self._now()))
         self._alert(post, new)  # 기록을 못 남겨도 알림은 보낸다(qa ③)
+
+    def _attempts(self, row_index: int, plan: str, gaps: Sequence[PhotoGap]) -> int:
+        """같은 계획으로 또 빠지면 시도 횟수를 늘린다. 다 되거나 계획이 바뀌면 1(#28 N4)."""
+        if not gaps:
+            return 1
+        try:
+            previous = self._checks.get(row_index)
+        except Exception:
+            logger.exception(f"사진 점검 기록 읽기 실패: row={row_index}")
+            return 1
+        if previous is None or previous.plan_fingerprint != plan or not previous.open_gaps:
+            return 1
+        return previous.attempts + 1
 
     def _save(self, row_index: int, check: PhotoCheck) -> bool:
         """기록 저장 실패는 알림·작업 결과를 막지 않는다 — 오류 로그만 남기고 False."""

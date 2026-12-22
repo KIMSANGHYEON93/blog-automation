@@ -185,7 +185,6 @@ class GoogleSheetsPostRepository(PostRepository):
             next_retry_at=parse_sheet_datetime(get("next_retry_at")),
             verified_body_hash=get("verified_body_hash").strip(),
             approved_body_hash=get("approved_body_hash").strip(),
-            auto_publish_approval=get("auto_publish_approval").strip(),
         )
 
         raw_links = get("internal_links")
@@ -289,7 +288,6 @@ class GoogleSheetsPostRepository(PostRepository):
             COL["next_retry_at"]: _format_dt(post.next_retry_at),
             COL["verified_body_hash"]: post.verified_body_hash,
             COL["approved_body_hash"]: post.approved_body_hash,
-            COL["auto_publish_approval"]: post.auto_publish_approval,
         }
         if post.published_at:  # 최초 발행일 — 수정 발행은 바꾸지 않는다(Post.mark_revised)
             updates[COL["published_at"]] = _format_dt(post.published_at)

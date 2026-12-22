@@ -35,48 +35,13 @@
   </dl>
 </section>
 
-{% if editing_enabled and post.can_edit and post.experience_questions %}
-{% set xp = experience if experience is defined else none %}
-<section class="card" id="experience">
-  <h2>직접 해 보니 — 빠른 입력</h2>
-  <p class="sub">해 본 결과를 고르고 질문마다 숫자나 단어로 답하세요. 입력한 내용만 문단이 되고, 저장하면 '직접 해 보니' 표시 자리를 바꿉니다.</p>
-  {% if xp and xp.error %}<p class="notice notice-error" role="alert">{{ xp.error }}</p>{% endif %}
-  {% if xp and xp.notice %}<p class="notice notice-info" role="status">{{ xp.notice }}</p>{% endif %}
-  <form method="post" action="{{ url_for('fill_experience', row_index=post.row_index) }}" class="edit quick">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <fieldset class="choices">
-      <legend>결과</legend>
-      {% for r in experience_results %}
-      <label class="choice"><input type="radio" name="result" value="{{ r.value }}"{% if xp and xp.result == r.value %} checked{% endif %} required> {{ r.label }}</label>
-      {% endfor %}
-    </fieldset>
-    {% for q in post.experience_questions %}
-    <label>{{ q }}
-      <input name="answer" value="{{ xp.answers[loop.index0] if xp and xp.answers|length > loop.index0 else '' }}" maxlength="{{ experience_limits[0] }}" placeholder="예: 예 / 30분 / 무료 요금제" autocomplete="off" required></label>
-    {% endfor %}
-    <label>한 줄 메모 (선택)
-      <input name="memo" value="{{ xp.memo if xp else '' }}" maxlength="{{ experience_limits[1] }}" autocomplete="off"></label>
-    {% if photo_upload_enabled %}<p class="sub">화면 캡처는 아래 <a href="#photo">사진 올리기</a>로 넣으세요 — 이 문단 바로 아래(자주 묻는 질문 앞)에 들어갑니다.</p>{% endif %}
-    {% if xp and xp.preview %}
-    <p class="sub">미리보기 — 이대로 본문에 들어갑니다:</p>
-    <pre class="body">{{ xp.preview }}</pre>
-    <input type="hidden" name="previewed" value="{{ xp.fingerprint }}">
-    {% endif %}
-    <div class="quick-actions">
-      <button type="submit" name="action" value="preview">미리보기</button>
-      {% if xp and xp.preview %}<button type="submit" name="action" value="save" class="primary">저장</button>{% endif %}
-    </div>
-  </form>
-</section>
-{% endif %}
-
 {% if photo_check_enabled and ps and ps.slot_count %}
 <section class="card" id="ai-photos">
   <h2>AI 사진 ({{ ps.slot_count }}자리)</h2>
   {% if not ps.prepared %}
-  <p>발행 전에 AI 사진을 미리 만들어야 자동 발행 승인·발행할 수 있습니다(1~2분). 만들지 못한 자리는 프롬프트를 보여 드립니다.</p>
+  <p>발행 전에 AI 사진이 있어야 합니다. 여기서 미리 만들 수 있고(1~2분), 안 만들어 두면 {{ auto_publish_time or '' }} 자동 발행이 만듭니다. 만들지 못한 자리는 프롬프트를 보여 드립니다.</p>
   {% elif ps.open_gaps %}
-  <p class="notice notice-error" role="alert">AI 사진 {{ ps.open_gaps|length }}장을 만들지 못했습니다({{ ps.check.checked_at }}). 프롬프트를 복사해 직접 만든 뒤 아래 '사진 올리기'로 넣거나, '사진 없이 진행'을 누르세요. 그 전에는 자동 발행 승인과 발행이 막힙니다.</p>
+  <p class="notice notice-error" role="alert">AI 사진 {{ ps.open_gaps|length }}장을 만들지 못했습니다({{ ps.check.checked_at }}). 프롬프트를 복사해 직접 만든 뒤 아래 '사진 올리기'로 넣거나, '사진 없이 진행'을 누르세요. 그 전에는 자동 발행과 발행이 막힙니다.</p>
   <ol class="photo-gaps">
     {% for gap in ps.open_gaps %}
     <li>
@@ -159,20 +124,10 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if auto_publish_time and editing_enabled and post.status.name == 'PENDING' %}
-  {% if post.auto_publish_approved %}
-  <form method="post" action="{{ url_for('auto_revoke_post', row_index=post.row_index) }}" class="restore">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <p class="notice notice-info">자동 발행 승인됨({{ post.auto_publish_approved_at }}) — 매일 {{ auto_publish_time }}에 먼저 승인된 글부터 1건 발행하고 결과를 텔레그램으로 알립니다.</p>
-    <button type="submit">자동 발행 승인 취소</button>
-  </form>
-  {% elif post.can_publish and not photo_blockers %}
-  <form method="post" action="{{ url_for('auto_approve_post', row_index=post.row_index) }}" class="restore">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit">자동 발행 승인</button>
-    <span class="sub">매일 {{ auto_publish_time }}에 기계가 발행합니다. 본문을 고치면 승인이 풀립니다.</span>
-  </form>
-  {% endif %}
+  {% if pause_reason %}
+  <p class="notice notice-error">자동 발행 중단 — {{ pause_reason }}. 수동 발행 성공 시 재개됩니다.</p>
+  {% elif auto_publish_time and post.status.name == 'PENDING' and post.can_publish and not photo_blockers %}
+  <p class="notice notice-info">자동 발행 대상 — 하루 1건, 매일 {{ auto_publish_time }}에 발행할 수 있는 글 중 먼저 만든 글(위쪽 행)부터 발행하고 결과를 텔레그램으로 알립니다. 순서가 오면 사람 확인 없이 올라가니, 발행하지 않으려면 보관하세요.</p>
   {% endif %}
   {% if editing_enabled and post.needs_approval %}
   <form method="post" action="{{ url_for('approve_post', row_index=post.row_index) }}" class="restore">

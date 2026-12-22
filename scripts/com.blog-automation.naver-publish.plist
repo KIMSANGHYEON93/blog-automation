@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- 네이버 승인 글 자동 발행(#16) — 매일 11:00, 승인된 글 중 가장 먼저 승인된 1건.
+<!-- 네이버 자동 발행(#16 → #28) — 매일 11:00, 품질 게이트를 통과한 발행대기 글 중 위쪽 행 1건(승인 없음).
+     명령 이름 publish-approved는 설치된 plist와 맞추려고 그대로 둔다.
      run_pipeline_b.sh를 거치지 않는다(그 스크립트가 .pipeline_b.lock을 먼저 잡으면 발행이 늘
      거부된다). 락은 파이썬이 직접 잡는다. 시각을 바꾸면 platform.NAVER_AUTO_PUBLISH_TIME과
      app.AUTOMATION_TIMES도 같이 바꿀 것. 설치(사용자 승인 후):

@@ -1,4 +1,4 @@
-"""PhotoGate — 글의 AI 사진 점검 상태와 발행·자동 발행 승인 차단 사유(#20)."""
+"""PhotoGate — 글의 AI 사진 점검 상태와 발행·자동 발행 차단 사유(#20)."""
 from __future__ import annotations
 
 from dataclasses import dataclass

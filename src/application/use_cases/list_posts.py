@@ -10,8 +10,8 @@ from src.application.use_cases.edit_post import EDITABLE_STATUSES
 from src.application.use_cases.publish_selected_post import publish_blockers
 from src.domain.entities.post import Post
 from src.domain.ports.post_repository import PostRepository
+from src.domain.ports.publish_pause import PendingPublication
 from src.domain.services.ai_tell import find_ai_tells
-from src.domain.services.experience_note import experience_questions
 from src.domain.services.photo_markers import SCENE_COMMENT
 from src.domain.services.photo_policy import allows_ai_photos, allows_doc_captures
 from src.domain.value_objects.post_status import PostStatus
@@ -48,7 +48,6 @@ class PostSummary:
     verification_note: str = ""  # 검증 LLM 의견 — 65점이면 무엇을 고칠지
     reference_urls: tuple[str, ...] = ()  # 참고자료(시트 O열) — 공식 문서 캡처가 여는 주소
     content_type: str = ""  # 시트 D열 — 템빨 글은 AI 사진 없이 발행(미리보기도 같게)
-    auto_publish_approved_at: str = ""  # 자동 발행 승인 시각(#16) — 비면 미승인·무효
 
     @property
     def ai_photos(self) -> bool:
@@ -70,11 +69,6 @@ class PostSummary:
         return find_ai_tells(self.body_markdown)
 
     @property
-    def experience_questions(self) -> tuple[str, ...]:
-        """'직접 해 보니' 자리의 확인 질문 — 비면 빠른 입력을 보이지 않는다."""
-        return tuple(experience_questions(self.body_markdown))
-
-    @property
     def can_publish(self) -> bool:
         return not self.blockers
 
@@ -90,10 +84,6 @@ class PostSummary:
     def can_regenerate(self) -> bool:
         statuses = (PostStatus.PENDING, PostStatus.HOLD, PostStatus.FAILED)
         return self.status in statuses and not self.published_url
-
-    @property
-    def auto_publish_approved(self) -> bool:
-        return bool(self.auto_publish_approved_at)
 
     @property
     def can_archive(self) -> bool:
@@ -112,7 +102,7 @@ class PostPage:
     pages: int = 1
 
 
-def summarize(post: Post) -> PostSummary:
+def summarize(post: Post, strict_placeholders: bool = False) -> PostSummary:
     content = post.content
     return PostSummary(
         row_index=post.row_index,
@@ -126,21 +116,14 @@ def summarize(post: Post) -> PostSummary:
         published_at=post.published_at.strftime("%Y.%m.%d %H:%M") if post.published_at else "",
         error_message=post.error_message,
         meta_description=content.meta_description if content else "",
-        blockers=tuple(publish_blockers(post)),
+        blockers=tuple(publish_blockers(post, strict_placeholders)),
         body_markdown=(content.body_markdown or "") if content else "",
         tags=content.tags if content else "",
         needs_approval=post.status in EDITABLE_STATUSES and post.verification_stale(),
         verification_note=post.verification_note,
         reference_urls=tuple(content.reference_urls()) if content else (),
         content_type=post.content_type,
-        auto_publish_approved_at=_approved_at_label(post),
     )
-
-
-def _approved_at_label(post: Post) -> str:
-    """유효한 자동 발행 승인만 시각으로 — 본문이 바뀐 승인은 화면에서도 승인으로 보이지 않게."""
-    at = post.auto_publish_approved_at() if post.is_auto_publish_approved() else None
-    return at.strftime("%m.%d %H:%M") if at else ""
 
 
 def _matches(post: Post, query: PostQuery) -> bool:
@@ -170,9 +153,16 @@ class ListPostsUseCase:
     상세 화면과 발행 판단은 최신 시트를 봐야 한다.
     """
 
-    def __init__(self, repo: PostRepository, snapshot: Callable[[], list[Post]] | None = None):
+    def __init__(
+        self, repo: PostRepository, snapshot: Callable[[], list[Post]] | None = None,
+        strict_placeholders: bool = False,
+    ):
         self._repo = repo
         self._snapshot = snapshot or repo.find_all
+        self._strict_placeholders = strict_placeholders  # 네이버만: 화면 사유도 발행과 같게(#28)
+
+    def _summarize(self, post: Post) -> PostSummary:
+        return summarize(post, self._strict_placeholders)
 
     def execute(self, query: PostQuery) -> PostPage:
         posts = self._snapshot()
@@ -183,7 +173,7 @@ class ListPostsUseCase:
             key=lambda p: p.row_index, reverse=True,
         )
         shown, page_no, pages = _page_slice(matched, query)
-        items = tuple(summarize(p) for p in shown)  # 요약(발행 가능 판단)은 이 쪽만
+        items = tuple(self._summarize(p) for p in shown)  # 요약(발행 가능 판단)은 이 쪽만
         published = sorted(
             (p for p in posts if p.status == PostStatus.PUBLISHED and p.published_at),
             key=lambda p: p.published_at or datetime.min, reverse=True,
@@ -194,10 +184,13 @@ class ListPostsUseCase:
             published_today=sum(
                 1 for p in published if p.published_at and p.published_at.date() == today
             ),
-            recent_published=tuple(summarize(p) for p in published[:RECENT_PUBLISHED]),
+            recent_published=tuple(self._summarize(p) for p in published[:RECENT_PUBLISHED]),
             matched=len(matched), page=page_no, pages=pages,
         )
 
+    def confirm_publication(self, pending: PendingPublication) -> bool:
+        return pending.confirmed_by(self._repo)
+
     def get(self, row_index: int) -> PostSummary | None:
         post = next((p for p in self._repo.find_all() if p.row_index == row_index), None)
-        return summarize(post) if post else None
+        return self._summarize(post) if post else None

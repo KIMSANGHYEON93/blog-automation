@@ -40,7 +40,7 @@ class Harness:
     def __init__(self, publish=None, allowed_hosts=None, now=NOON, revise=None, hub_tab=None,
                  preview=None, preview_raw=False, photo_store=None,
                  doc_capture=None, generate=None, auto_publish_time=None,
-                 photo_desk=None, photos=None, repo=None):
+                 photo_desk=None, photos=None, repo=None, pause=None):
         self.published_rows: list[int] = []
         published = _post(4, "Kafka 입문", PostStatus.PUBLISHED)
         published.published_url = "https://blog.tistory.com/4"
@@ -70,7 +70,7 @@ class Harness:
             secret_key="test-secret-key-0123456789",
             throttle=LoginThrottle(max_attempts=3, window_seconds=600),
             allowed_hosts=allowed_hosts,
-            edit_post=EditPostUseCase(repo, photo_gate=photo_desk.gate if photo_desk else None),
+            edit_post=EditPostUseCase(repo),
             clock=lambda: now,
             hub_tab=hub_tab,
             preview=preview,
@@ -78,6 +78,7 @@ class Harness:
             photo_store=photo_store,
             doc_capture=doc_capture,
             auto_publish_time=auto_publish_time,
+            pause=pause,
             photo_desk=photo_desk,
         )
         app.config["TESTING"] = True
@@ -1391,3 +1392,60 @@ def test_형식이_틀린_로그_호출도_요청을_깨지_않는다(caplog):
     token = re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
     client.post("/login", data={"username": "admin", "password": PASSWORD, "csrf_token": token})
     assert client.get("/broken-log").status_code == 200
+
+
+def test_재시작_후_중단_사유와_관리자_재개(tmp_path):
+    from src.infrastructure.persistence.json_publish_pause import JsonPublishPause
+
+    path = tmp_path / "pause.json"
+    JsonPublishPause(path).pause("2행 <장애> token=secret")
+    h = Harness(pause=JsonPublishPause(path))
+    route = "/auto-publish/resume"
+    h.client.post(route)
+    h.login()
+    html = h.client.get("/").get_data(as_text=True)
+    assert "2행 &lt;장애&gt;" in html and "token=secret" not in html
+    assert route in html
+    h.client.post(route)
+    assert JsonPublishPause(path).reason()
+    key = re.search(r'name="pause_id" value="([^"]+)"', html).group(1)
+    h.client.post(route, data={"csrf_token": h.csrf("/"), "pause_id": key})
+    assert JsonPublishPause(path).reason() is None
+    assert route not in h.client.get("/").get_data(as_text=True)
+
+
+def test_재개_권한_오류는_중단을_유지한다(tmp_path, monkeypatch):
+    from src.infrastructure.persistence.json_publish_pause import JsonPublishPause
+
+    pause = JsonPublishPause(tmp_path / "pause.json")
+    pause.pause("편집기 장애")
+    h = Harness(pause=pause)
+    h.login()
+
+    def denied(expected, verify):
+        raise PermissionError
+
+    monkeypatch.setattr(pause, "resume", denied)
+    response = h.client.post("/auto-publish/resume", data={"csrf_token": h.csrf("/")},
+                             follow_redirects=True)
+    assert "재개 실패" in response.get_data(as_text=True)
+    assert pause.reason() == "편집기 장애"
+
+
+def test_진행_중_재개_버튼_숨김과_오래된_화면_재개_거부(tmp_path):
+    from src.infrastructure.persistence.json_publish_pause import JsonPublishPause
+
+    pause = JsonPublishPause(tmp_path / "pause.json")
+    h = Harness(pause=pause)
+    h.login()
+    route = "/auto-publish/resume"
+    with pause.protect(2) as finish:
+        assert route not in h.client.get("/").get_data(as_text=True)
+        finish("첫 실패")
+    html = h.client.get("/").get_data(as_text=True)
+    token = re.search(r'name="pause_id" value="([^"]+)"', html).group(1)
+    pause.resume()
+    pause.pause("새 실패")
+    for old in ("", token):
+        h.client.post(route, data={"csrf_token": h.csrf("/"), "pause_id": old})
+        assert pause.reason() == "새 실패"

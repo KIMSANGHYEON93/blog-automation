@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
+from src.domain.services.experience_marker import strip_experience_placeholder
 from src.domain.services.photo_markers import PHOTO_LINE, SCENE_COMMENT
 from src.infrastructure.browser.markdown_converter import convert_markdown_to_html
 
@@ -67,10 +68,11 @@ def layout_blocks(markdown: str, max_images: int) -> list[tuple[str, str]]:
 
     ('image', 사진 설명 주석 또는 소제목) / ('photo', 직접 올린 파일) / ('text', 마크다운).
     발행과 미리보기가 같은 순서를 쓰게 한 곳에 둔다. 직접 올린 사진은 max_images와 따로 센다.
+    예전 초안에 남은 '[[직접 해 보니]]' 표시 줄은 올리지 않는다(#28).
     """
     blocks: list[tuple[str, str]] = []
     images_left = max_images
-    for heading, body in split_sections(markdown):
+    for heading, body in split_sections(strip_experience_placeholder(markdown)):
         if heading:
             blocks.append(("text", f"## {heading}"))
         scene = SCENE_COMMENT.search(body)

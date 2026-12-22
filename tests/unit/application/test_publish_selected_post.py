@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.publish_selected_post import (
-    EXPERIENCE_PLACEHOLDER,
     LOCK_BUSY_MESSAGE,
     LOGIN_FAILED,
     ManualPublishOutcome,
@@ -12,6 +11,7 @@ from src.application.use_cases.publish_selected_post import (
 )
 from src.domain.entities.post import Post
 from src.domain.ports.pipeline_lock_port import PipelineLockPort
+from src.domain.services.experience_marker import EXPERIENCE_PLACEHOLDER
 from src.domain.services.internal_link_service import InternalLinkService
 from src.domain.services.quota_manager import QuotaManager
 from src.domain.value_objects.post_content import PostContent
@@ -193,15 +193,30 @@ def test_사진_표시는_본문_길이에서_뺀다():
     assert any("최소" in reason for reason in publish_blockers(post))
 
 
-def test_직접_해_보니_자리_표시가_남아_있으면_발행하지_않는다():
-    # 사람 검수를 건너뛴 AI 초안이 그대로 나가지 않게(네이버 AI 콘텐츠 가이드 2026-05)
+def test_직접_해_보니_표시가_남아_있어도_발행한다():
+    """#28: 사람 입력 요구를 없앴다 — 예전 표시 줄은 발행 때 빠진다(content.layout_blocks)."""
     body = "## 본문\n" + "x" * 3000 + f"\n\n{EXPERIENCE_PLACEHOLDER} 해 본 결과를 적어 주세요."
     post = _post(content=PostContent(title="제목", body_markdown=body))
-    assert any("직접 해 보니" in reason for reason in publish_blockers(post))
+    assert publish_blockers(post) == []
     result = _use_case(InMemoryPostRepository([post])).execute(row_index=2)
-    assert result.outcome == ManualPublishOutcome.REJECTED
-    assert post.status == PostStatus.PENDING
+    assert result.outcome == ManualPublishOutcome.PUBLISHED
 
 
 def test_자리_표시를_채우면_발행할_수_있다():
     assert publish_blockers(_post()) == []
+
+
+
+def test_네이버는_남은_자리표시를_막고_티스토리_기본값은_막지_않는다():
+    """재리뷰 N3: 자리표시 검사는 네이버(strict_placeholders=True)에만."""
+    body = "## 본문\n" + "x" * 3000 + "\n\n[[TODO]] 여기 채우기"
+    post = _post(content=PostContent(title="제목", body_markdown=body))
+    assert publish_blockers(post) == []
+    assert any("자리표시" in r for r in publish_blockers(post, strict_placeholders=True))
+    naver = PublishSelectedPostUseCase(
+        repo=InMemoryPostRepository([post]),
+        browser=MockBrowserAdapter(publish_url="https://blog.naver.com/x/1"),
+        enricher=InternalLinkEnricher(InternalLinkService()), quota=QuotaManager(daily_limit=1),
+        lock=FakeLock(), strict_placeholders=True,
+    )
+    assert naver.execute(row_index=2).outcome == ManualPublishOutcome.REJECTED

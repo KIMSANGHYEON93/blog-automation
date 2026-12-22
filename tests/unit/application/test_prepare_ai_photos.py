@@ -3,19 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import pytest
-
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.services.photo_gate import PhotoGate
-from src.application.use_cases.edit_post import EditPostUseCase
 from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
-from src.application.use_cases.publish_approved_post import PublishApprovedPostUseCase
+from src.application.use_cases.publish_ready_post import PublishReadyPostUseCase
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
     PublishSelectedPostUseCase,
 )
 from src.domain.entities.post import Post
-from src.domain.exceptions import AutoPublishNotAllowedError
 from src.domain.ports.ai_photo_port import AiPhotoPort
 from src.domain.ports.notification_port import NotificationPort
 from src.domain.ports.photo_check_port import PhotoCheckPort
@@ -121,6 +117,22 @@ class TestPrepare:
         assert w.checks.get(2).checked_at == "2026-12-12T10:00:00"
         assert w.notifier.sent == []
         assert w.gate.blockers(w.post()) == []
+
+    def test_같은_계획으로_또_빠지면_시도_횟수가_늘고_다_되면_1로(self):
+        """재리뷰 N4: 일시 오류 재시도 상한의 근거."""
+        w = World(failing={"AI 보안 - 설치": "503"})
+        w.use_case.execute(2, alert=False)
+        w.use_case.execute(2, alert=False)
+        assert w.checks.get(2).attempts == 2
+
+    def test_alert_False면_빠져도_스스로_알리지_않는다(self):
+        """#28 독립 리뷰 #5: 자동 발행이 부를 때는 그쪽이 1통만 보낸다."""
+        w = World(failing={"AI 보안 - 설치": "402"})
+        result = w.use_case.execute(2, alert=False)
+
+        assert result.outcome is ManualPublishOutcome.FAILED and "402" in result.message
+        assert w.notifier.sent == []
+        assert w.checks.get(2).gaps  # 기록은 그대로 남긴다
 
     def test_실패한_자리는_소제목_프롬프트_오류코드로_남고_텔레그램은_한_번(self):
         w = World(failing={"AI 보안 - 설치": "402", "AI 보안 - 요금": "402"})
@@ -252,17 +264,6 @@ class TestSaveFailure:
 
 
 class TestBlocking:
-    def test_자동_발행_승인은_사진_점검이_막는다(self):
-        w = World()
-        editor = EditPostUseCase(w.repo, photo_gate=w.gate)
-        with pytest.raises(AutoPublishNotAllowedError) as e:
-            editor.approve_auto_publish(2, NOW)
-        assert NOT_PREPARED in e.value.blockers
-        assert w.post().auto_publish_approval == ""
-
-        w.use_case.execute(2)
-        assert editor.approve_auto_publish(2, NOW).is_auto_publish_approved()
-
     def test_수동_발행도_사진_점검이_막고_브라우저를_열지_않는다(self):
         w = World(failing={"AI 보안 - 설치": "402"})
         w.use_case.execute(2)
@@ -279,26 +280,23 @@ class TestBlocking:
         w.use_case.resolve(2, "사진 올림")
         assert selected.execute(2).outcome is ManualPublishOutcome.PUBLISHED
 
-    def test_자동_발행은_사진이_막힌_글을_고르지_않고_알린다(self):
+    def test_자동_발행은_사진이_막힌_글을_고르지_않는다(self):
+        """#28: 승인 없이 고르므로 막힌 글은 조용히 건너뛴다(빠짐 알림은 사진 만들 때 이미 갔다)."""
         w = World(posts=[_post(2, "막힌 글"), _post(3, "준비된 글")])
         w.use_case.execute(3)
-        for row in (2, 3):
-            post = w.post(row)
-            post.approve_for_auto_publish(NOW)
-            w.repo.save(post)
         w.notifier.sent.clear()
         published: list[int] = []
 
         class Publisher:
-            def execute(self, row_index, require_auto_publish_approval=False):
+            def execute(self, row_index):
                 published.append(row_index)
                 return PublishSelectedPostUseCase(
                     repo=w.repo, browser=MockBrowserAdapter(publish_url="https://x/1"),
                     enricher=InternalLinkEnricher(InternalLinkService()),
                     quota=QuotaManager(daily_limit=1), lock=FakeLock(), photo_gate=w.gate,
-                ).execute(row_index, require_auto_publish_approval)
+                ).execute(row_index)
 
-        PublishApprovedPostUseCase(w.repo, Publisher(), w.notifier, photo_gate=w.gate).execute()
+        PublishReadyPostUseCase(w.repo, Publisher(), w.notifier, photo_gate=w.gate).execute()
 
         assert published == [3]
-        assert any("막힌 글" in m and NOT_PREPARED in m for m, _ in w.notifier.sent)
+        assert w.post(2).status == PostStatus.PENDING

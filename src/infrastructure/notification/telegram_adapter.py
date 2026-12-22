@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 
 from src.domain.ports.notification_port import NotificationPort
@@ -21,6 +22,9 @@ class TelegramNotificationAdapter(NotificationPort):
         self._chat_id = chat_id
 
     def send(self, message: str, level: str = "INFO") -> bool:
+        return self.send_once(message, level) is True
+
+    def send_once(self, message: str, level: str = "INFO") -> bool | None:
         icon = _LEVEL_ICON.get(level, "")
         text = f"{icon} [{level}] {message}"
 
@@ -39,7 +43,17 @@ class TelegramNotificationAdapter(NotificationPort):
 
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
-                return bool(resp.status == 200)
+                return self._outcome(resp.status)
         except Exception as e:
             logger.warning(f"Telegram 알림 전송 실패: {mask_secrets(e)}")
+            if isinstance(e, urllib.error.HTTPError):
+                return self._outcome(e.code)
+            return None
+
+    @staticmethod
+    def _outcome(status: int) -> bool | None:
+        if status == 200:
+            return True
+        if status in {400, 401, 403, 404, 429}:
             return False
+        return None

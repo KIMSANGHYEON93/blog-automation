@@ -27,7 +27,6 @@ from src.application.use_cases.get_status import GetStatusUseCase
 from src.application.use_cases.publish_posts import PublishPostsUseCase
 from src.application.use_cases.reset_stuck_posts import ResetStuckPostsUseCase
 from src.application.use_cases.revise_posts import RevisePostsUseCase
-from src.application.use_cases.submit_indexing import SubmitIndexingUseCase
 from src.domain.exceptions import LoginBlockedError, LoginChallengeError, LoginFailedError
 from src.domain.ports.image_generation_port import ImageGenerationPort
 from src.domain.ports.notification_port import NotificationPort
@@ -83,11 +82,6 @@ def _parse_args() -> argparse.Namespace:
         help="발행완료 포스트의 Google 색인 상태 점검 (미색인 사유 기록, 콘텐츠 문제만 수정대기)",
     )
     parser.add_argument(
-        "--submit-index",
-        action="store_true",
-        help="Google Indexing API 크롤링 요청 (INDEXING_API_ENABLED=true일 때만, 기본 꺼짐)",
-    )
-    parser.add_argument(
         "--generate-sitemap",
         action="store_true",
         help="발행완료 포스트로 sitemap.xml 생성",
@@ -96,12 +90,6 @@ def _parse_args() -> argparse.Namespace:
         "--status",
         action="store_true",
         help="블로그 현황 대시보드 출력",
-    )
-    parser.add_argument(
-        "--dashboard",
-        action="store_true",
-        dest="status",
-        help="--status의 alias (crontab 호환)",
     )
     parser.add_argument(
         "--discover-keywords",
@@ -341,42 +329,6 @@ def _check_index(config: Config) -> None:
         f"분류: {dict(categories)}, 콘텐츠 문제→수정대기: {marked}"
     )
     logger.info(f"최근 60일 발행 글 색인: {recent[1]}/{recent[0]}건")
-
-
-def _submit_index(config: Config) -> None:
-    """발행완료 포스트를 Google Indexing API에 크롤링 요청(INDEXING_API_ENABLED=true일 때만)."""
-    if not config.indexing_api_enabled:
-        # launchd 14:30이 매일 불러도 아무것도 하지 않는다
-        logger.info(
-            "색인 요청 건너뜀: Google Indexing API는 JobPosting·BroadcastEvent(VideoObject) "
-            "페이지 전용이라 일반 블로그 글에는 쓰지 않습니다(INDEXING_API_ENABLED=false). "
-            "새 글은 사이트맵(--generate-sitemap)으로 알리고, 색인 여부는 --check-index와 "
-            "Search Console URL 검사·페이지 색인 생성 보고서에서 확인하세요."
-        )
-        return
-
-    config.validate()
-
-    repo = GoogleSheetsPostRepository(
-        creds_path=config.google_creds,
-        sheet_name=config.sheet_name,
-    )
-
-    from src.infrastructure.seo.indexing_submitter import GscIndexingSubmitAdapter
-
-    submitter = GscIndexingSubmitAdapter()
-    uc = SubmitIndexingUseCase(repo=repo, indexing_submit=submitter)
-
-    stats = uc.execute()
-
-    notifier = _build_notification()
-    msg = (
-        f"Indexing API 크롤링 요청: 요청 접수={stats.requested}, "
-        f"실패={stats.failed}, 건너뜀={stats.skipped} "
-        f"(요청 접수는 색인 완료 아님 — --check-index로 확인)"
-    )
-    logger.info(msg)
-    notifier.send(msg)
 
 
 def _generate_sitemap(config: Config) -> None:
@@ -721,10 +673,6 @@ def _main_inner() -> None:
 
     if args.check_index:
         _check_index(config)
-        return
-
-    if args.submit_index:
-        _submit_index(config)
         return
 
     if args.generate_sitemap:

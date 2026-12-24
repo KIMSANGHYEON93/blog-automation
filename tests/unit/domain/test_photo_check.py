@@ -92,3 +92,21 @@ class TestUnexpectedGaps:
     def test_계획이_바뀐_기록은_무시한다(self):
         stale = _check([GAP], "사진 없이 진행", slots=[PhotoSlot("", "old")])
         assert unexpected_gaps(stale, SLOTS, [GAP]) == [GAP]
+
+
+class TestFillGap:
+    """빈 자리마다 사진 올리기 — 채운 자리는 빠진 자리에서 빠진다."""
+
+    def test_채운_자리만_빠진_자리에서_빠진다(self):
+        cover = PhotoGap("", "cover prompt", "402")
+        check = _check([cover, GAP]).fill("install prompt")
+        assert check.open_gaps == (cover,)
+
+    def test_모두_채우면_발행을_막지_않는다(self):
+        check = _check([GAP]).fill("install prompt")
+        assert check.open_gaps == ()
+        assert photo_blockers(SLOTS, check) == []
+
+    def test_없는_자리는_그대로(self):
+        check = _check([GAP])
+        assert check.fill("other prompt") == check

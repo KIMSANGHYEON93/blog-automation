@@ -15,3 +15,7 @@ class AiPhotoPort(ABC):
     def prepare(self, slot: PhotoSlot) -> str:
         """자리 하나의 사진을 만들어 발행 때 쓰게 저장한다. 성공(이미 있음 포함)이면 빈 문자열,
         실패면 오류 코드('402', '연결 실패' 등)."""
+
+    @abstractmethod
+    def accept_upload(self, prompt: str, data: bytes) -> bool:
+        """사람이 그 자리(prompt)에 올린 사진을 발행 때 쓰게 저장한다. 이미지가 아니면 False."""

@@ -182,6 +182,15 @@ class TestJsonStore:
         assert JsonPhotoCheckStore(tmp_path / "checks.json").get(19) == check
         assert store.get(20) is None
 
+    def test_시도_횟수를_저장하고_예전_기록은_1회로_읽는다(self, tmp_path):
+        """재리뷰 N4."""
+        store = JsonPhotoCheckStore(tmp_path / "checks.json")
+        store.save(19, PhotoCheck("abc", (PhotoGap("h", "p", "503"),), "t", "", 2))
+        assert JsonPhotoCheckStore(tmp_path / "checks.json").get(19).attempts == 2
+        old = tmp_path / "old.json"
+        old.write_text('{"version": 1, "rows": {"5": {"plan": "x", "gaps": []}}}', encoding="utf-8")
+        assert JsonPhotoCheckStore(old).get(5).attempts == 1
+
     def test_파일이_없으면_None(self, tmp_path):
         assert JsonPhotoCheckStore(tmp_path / "none.json").get(1) is None
 

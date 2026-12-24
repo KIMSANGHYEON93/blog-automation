@@ -86,6 +86,7 @@ def _encode(check: PhotoCheck) -> dict[str, Any]:
         "plan": check.plan_fingerprint,
         "checked_at": check.checked_at,
         "resolved": check.resolved,
+        "attempts": check.attempts,
         "gaps": [
             {"heading": g.heading, "prompt": g.prompt, "error_code": g.error_code}
             for g in check.gaps
@@ -101,7 +102,8 @@ def _decode(raw: dict[str, Any]) -> PhotoCheck | None:
         )
         return PhotoCheck(
             str(raw["plan"]), gaps, str(raw.get("checked_at", "")), str(raw.get("resolved", "")),
+            int(raw.get("attempts", 1)),  # 예전 기록은 1회로 본다(#28 N4)
         )
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, ValueError) as e:
         logger.warning(f"사진 점검 기록 형식 오류 — 없는 것으로 봄: {e}")
         return None

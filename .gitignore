@@ -32,3 +32,4 @@ skills-lock.json
 
 # 로컬 백업(n8n 자격증명 포함) — scripts/backup.py, docs/BACKUP.md
 backups/
+.naver_publish_pause.json*

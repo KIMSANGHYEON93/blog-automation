@@ -1,7 +1,8 @@
-"""AI 사진 점검 규칙(#20) — 발행·자동 발행 승인을 막는 사유와 텔레그램 문구.
+"""AI 사진 점검 규칙(#20) — 발행·자동 발행을 막는 사유와 텔레그램 문구.
 
-사용자 결정(2026-12-12): 사진은 승인 전에 미리 만들고, 빠진 자리가 남으면 자동 발행 승인과
-수동 발행을 모두 막는다. '사진 올리기'나 '사진 없이 진행'으로 풀린다.
+사용자 결정(2026-12-12): 사진은 발행 전에 미리 만들고, 빠진 자리가 남으면 자동 발행과
+수동 발행을 모두 막는다. '사진 올리기'나 '사진 없이 진행'으로 풀린다. #28부터 11:00 자동 발행이
+아직 안 만든 글과 일시 오류로 빠진 글의 사진을 스스로 만든다.
 """
 from __future__ import annotations
 
@@ -63,3 +64,26 @@ def unexpected_gaps(
         {gap.prompt for gap in current.gaps} if current is not None and current.resolved else set()
     )
     return [gap for gap in failures if gap.prompt not in accepted]
+
+
+# 다시 해 보면 될 수 있는 오류(#28): 시간 초과·연결 실패·서버 오류(5xx)·요청 과다(429).
+# 402(결제 필요)·이미지 아님 같은 오류는 다시 해도 같으므로 사람이 푼다
+_TRANSIENT_WORDS = frozenset({"시간 초과", "연결 실패"})
+
+
+def is_transient_photo_error(code: str) -> bool:
+    if code in _TRANSIENT_WORDS:
+        return True
+    return code.isdigit() and (code.startswith("5") or code == "429")
+
+
+# 일시 오류로 빠진 글을 자동으로 다시 만드는 최대 시도 수(첫 시도 포함).
+# 고정 5xx면 그 뒤는 사람이 푼다(#28 N4)
+MAX_PHOTO_ATTEMPTS = 3
+
+
+def retryable_check(check: PhotoCheck | None) -> bool:
+    """빠진 자리가 남았고(사람이 풀지 않음) 모두 일시 오류이며 시도 상한 전이면 참."""
+    if check is None or not check.open_gaps or check.attempts >= MAX_PHOTO_ATTEMPTS:
+        return False
+    return all(is_transient_photo_error(gap.error_code) for gap in check.open_gaps)

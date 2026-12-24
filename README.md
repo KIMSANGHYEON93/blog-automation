@@ -1,180 +1,88 @@
-# Blog Automation — B2B IT 블로그 자동화 시스템
+# 블로그 자동화 — 티스토리와 네이버
 
-> 키워드 입력부터 콘텐츠 생성, 품질 검증, 티스토리 발행까지 전 과정을 자동화하는 풀스택 파이프라인
+Google Sheets에서 키워드와 원고 상태를 관리하고, n8n이 초안을 생성·검증한다. Python 발행기는 품질과 중복 여부를 확인한 뒤 브라우저로 게시하고 결과를 시트에 기록한다. 운영자는 웹 대시보드에서 원고와 사진을 확인하고 발행 상태를 관리한다.
 
-## 개요
+> **2026년 12월 22일 기준** 운영 중인 네이버 예약 발행은 [승인 방식](https://github.com/KIMSANGHYEON93/blog-automation/pull/43)을 사용한다. [PR #51](https://github.com/KIMSANGHYEON93/blog-automation/pull/51)의 품질 기반 자동 발행은 **미병합·미배포** 상태다. 기존 예약을 유지하며, 아래 전환 절차는 앞으로 할 일이다.
 
-B2B IT 인프라 블로그를 자동으로 운영하기 위한 시스템입니다. 두 개의 파이프라인이 연동되어, 매일 새벽 키워드 기반 콘텐츠를 생성하고 오전에 자동 발행합니다.
+## 네이버 예약 발행 방식
 
-```
-Pipeline A (n8n)                    Pipeline B (Python/SeleniumBase)
-┌──────────────────────┐            ┌──────────────────────────┐
-│ 01:00 AM (자동 실행)  │            │ 09:00 AM (자동 실행)      │
-│                      │            │                          │
-│ Google Sheets 읽기   │            │ Google Sheets 읽기        │
-│       ↓              │            │ (상태=발행대기)            │
-│ SERP 검색 (SerpAPI)  │            │       ↓                  │
-│       ↓              │            │ 카카오 로그인              │
-│ 프롬프트 라우팅       │            │       ↓                  │
-│ (용어/비교/에러해결)   │            │ 티스토리 에디터 열기       │
-│       ↓              │            │       ↓                  │
-│ LLM 콘텐츠 생성      │            │ 본문 + 태그 + FAQ 주입    │
-│ (Gemini/Claude 전환)  │            │       ↓                  │
-│       ↓              │            │ 공개 발행                 │
-│ JSON 파싱 + 복구     │            │       ↓                  │
-│       ↓              │            │ Sheets 상태 업데이트       │
-│ 구조 검증            │            │ (발행완료 + URL 기록)      │
-│       ↓              │            └──────────────────────────┘
-│ 교차 검증 (Haiku)    │
-│       ↓              │
-│ Sheets 업데이트       │
-│ (상태=발행대기)       │
-└──────────────────────┘
-```
+| 항목 | 운영 중인 `master` | PR #51 적용 후 |
+|---|---|---|
+| 매일 11시 선택 기준 | 대시보드에서 자동 발행을 승인한 글 중 발행 가능한 글을 승인 순으로 선택 | 별도 자동 발행 승인 없이 발행대기 글을 시트 위쪽부터 검사한다. 사진 재시도 대상은 뒤로 보낸다. |
+| 경험 문단 | ‘직접 해 보니’ 표시를 실제 경험으로 바꿔야 한다. | 새 초안에서 경험 입력을 요구하지 않는다. 기존 표시를 발행 시 제거하고 허위 경험은 계속 금지한다. |
+| 품질과 한도 | 승인 후에도 발행 조건을 다시 확인한다. | 본문 3,000자 이상, 품질 70점 이상, 편집 후 재검증, 중복·사진·일일 한도를 확인한다. 수동 발행을 포함해 하루 최대 한 건이다. |
+| 사진 | 승인 전에 AI 사진을 준비하고 누락을 확인한다. | 필요한 사진을 자동으로 준비한다. 누락된 원고는 건너뛰고 다음 후보를 확인한다. |
+| 발행 실패 | 실패한 글의 승인과 결과를 확인한다. | 자동 발행이 확실히 실패하면 사유를 기록하고 다음 실행부터 새 원고 선택을 중단한다. |
 
-## 주요 특징
+예약 명령 이름은 두 버전 모두 `publish-approved`다. PR #51에서는 시트 AN열의 발행승인지문을 읽거나 쓰지 않는다. 자동 발행 승인 절차가 사라져도 검증 뒤 수정한 본문은 재생성하거나 검수 승인을 받아야 한다.
 
-- **DDD 4-Layer 아키텍처**: Domain, Application, Infrastructure, Interface 계층 분리
-- **TDD 기반 개발**: 431건 테스트, 커버리지 92%+
-- **LLM Provider 추상화**: `.env`의 `LLM_PROVIDER` 값으로 Gemini/Claude 전환
-- **3종 프롬프트 자동 라우팅**: 키워드 유형(용어/비교/에러해결)별 최적 프롬프트
-- **Lenient JSON 파서**: LLM이 생성하는 비정형 JSON 자동 복구
-- **4항목 교차 검증**: 정확성, 논리성, 완성도, 유용성을 별도 LLM으로 검증
-- **FAQ JSON-LD 자동 주입**: Google 리치 스니펫 대응
-- **고스트 복구**: 발행 중 장애 시 자동 상태 롤백
+[후보 선택 코드](src/application/use_cases/publish_ready_post.py)는 실행당 최대 세 원고의 사진을 준비한다. 상한에 도달해도 준비된 글은 계속 검사한다. 일시 오류만 발생한 글은 최초 시도 포함 글당 세 번까지 준비한다. 그 밖의 누락은 사진을 직접 올리거나 ‘사진 없이 진행’을 선택해야 한다. AI 사진 제외 유형에는 이 자동 생성을 적용하지 않는다.
 
-## 기술 스택
+## 전환 순서와 복구
 
-| 구분 | 기술 |
-|------|------|
-| 언어 | Python 3.9+ |
-| 아키텍처 | DDD 4-Layer (Hexagonal) |
-| 워크플로우 엔진 | n8n 1.76.1 (Docker) |
-| 브라우저 자동화 | SeleniumBase 4.25+ |
-| 데이터 저장소 | Google Sheets (gspread) |
-| LLM (콘텐츠 생성) | Gemini 2.0 Flash / Claude Sonnet 4.5 |
-| LLM (교차 검증) | Claude Haiku |
-| 검색 데이터 | SerpAPI |
-| 린트/타입 체크 | ruff, mypy |
-| 테스트 | pytest (431건, 커버리지 92%) |
+1. **기존 예약 결과 확인** — 기존 예약을 그대로 둔다. 예정 시각이 지난 뒤 실제 게시물과 시트의 상태·주소·발행일·당일 건수를 대조한다. 결과가 불분명하면 전환과 재발행을 보류한다.
+2. **대기열 정리** — 발행하지 않을 원고는 대시보드에서 ‘보관’해 보류 상태로 옮긴다. 기존 미승인 글도 새 방식에서는 후보가 되므로 남은 글의 순서, 수정 여부와 사진을 확인한다.
+3. **병합 전 검증** — 최신 PR 커밋의 자동 검사와 변경 내역을 확인한다. 격리 환경에서 중복·한도·사진 누락, 실패 후 다음 날 차단, 재개와 저장 오류를 재현한다. 운영 버전과 n8n 워크플로, 예약 설정, 시트 및 보호 기록의 복구본을 확보한다.
+4. **병합 후 배포 준비** — 병합 승인을 받은 뒤 병합 결과에서 품질 검사를 다시 실행한다. 별도 배포 승인 후 예약이 겹치지 않는 시간에 발행기와 대시보드를 같은 버전으로 맞춘다. 기존 n8n 워크플로를 같은 ID로 갱신하고 활성 상태와 생성 일정을 확인한다.
+5. **배포 후 확인** — 대시보드와 예약 작업이 같은 보호 기록을 사용하는지 확인한다. 다음 정상 일정에서 초안 생성, 대상 선택, 사진, 실제 게시물 한 건, 시트 기록과 알림을 대조한다. 확인용으로 발행 명령을 추가 실행하지 않는다.
+6. **장애 복구** — 아래 표에 따라 실제 게시 여부를 먼저 확인한다. 원인을 해결하고 미정산 건을 정리한 뒤 대시보드에서 재개한다. 재개는 다음 실행을 허용하며 품질 검사와 한도는 유지된다.
+7. **롤백** — 중복 위험이나 기록 불일치가 계속되면 예약 실행을 멈추고 증거를 보존한다. 발행기·대시보드·워크플로와 설정을 이전 승인 버전으로 함께 복원한다. 최신 게시 내역을 유지하면서 시트와 기존 승인 지문을 대조하고, 이미 발행된 글이 후보에서 빠진 뒤에만 이전 예약을 다시 켠다.
 
-## 디렉토리 구조
+| PR #51에서 관찰한 상황 | 확인 및 조치 |
+|---|---|
+| 잠금, 로그인 만료, 일일 한도 또는 사진 준비 실패 | 전체 자동 발행 중단 사유와 구분한다. 세션·한도·사진 상태를 확인한다. |
+| 자동 발행 확정 실패 | 중단 사유가 재시작 뒤에도 남는다. 원인 해소 후 재개한다. 일반적인 수동 발행 실패는 기존 중단 상태를 유지한다. |
+| 브라우저 응답 불명 | 해당 글을 결과 불명으로 기록해도 전체 자동 발행이 중단되는 것은 아니다. 실제 블로그를 수동 대조하기 전에는 해당 글을 다시 발행하지 않는다. |
+| 보호 기록 저장 실패, 강제 종료 또는 시트 저장 결과 불명 | 보호 기록을 저장하지 못하면 발행하지 않는다. 호출 여부가 불명확하면 대기 상태만 믿고 보호를 해제하지 않는다. 게시 성공 후 저장이 실패했다면 원본 행의 발행완료·주소·발행일 및 당일 한도 집계까지 일치해야 재개와 수동 신규 발행이 가능하다. 손상된 보호 기록은 삭제하지 말고 정상본을 복구한다. |
+| 중단 알림이 오지 않음 | 알림 날짜 저장 직후 종료되거나 전송 결과가 불명확하면 당일 알림이 누락될 수 있다. 대시보드와 실행 기록에서 직접 확인한다. |
 
-```
-blog-automation/
-├── src/                              # Python 소스 코드 (DDD 4-Layer)
-│   ├── domain/                       # Layer 0: 핵심 비즈니스 로직 (외부 의존성 ZERO)
-│   │   ├── entities/
-│   │   │   └── post.py               #   Post 엔티티 + 상태 머신
-│   │   ├── value_objects/             #   PostStatus, PostContent, PublishResult 등 (10개)
-│   │   ├── ports/                     #   PostRepository, BrowserPort 등 인터페이스 (8개)
-│   │   ├── services/                  #   PublishPolicy, QuotaManager 등 도메인 서비스 (8개)
-│   │   └── exceptions.py             #   도메인 예외 계층
-│   ├── application/                   # Layer 1: 유스케이스 (Domain만 의존)
-│   │   ├── use_cases/                 #   Publish, Revise, CheckIndex 등 (11개)
-│   │   ├── services/                  #   InternalLinkEnricher
-│   │   └── dto.py                     #   PublishBatchResult DTO
-│   ├── infrastructure/                # Layer 2: 외부 시스템 어댑터 (Port 구현)
-│   │   ├── browser/                   #   Tistory 발행 모듈 (15개)
-│   │   │   ├── tistory_editor.py      #     발행 오케스트레이터
-│   │   │   ├── api_publisher.py       #     API 발행 + 재시도
-│   │   │   ├── publish_verifier.py    #     발행 검증 + URL 추출
-│   │   │   ├── content_injector.py    #     HTML 본문 주입
-│   │   │   ├── form_filler.py         #     에디터 폼 필드 조작
-│   │   │   ├── markdown_converter.py  #     Markdown → HTML
-│   │   │   ├── html_transformer.py    #     lazy loading, nofollow, FAQ 스키마
-│   │   │   ├── selenium_adapter.py    #     BrowserPort 구현체
-│   │   │   ├── kakao_auth.py          #     카카오 로그인
-│   │   │   └── dom_selectors.py       #     DOM 셀렉터 Fallback Chain
-│   │   ├── persistence/               #   데이터 접근 (4개)
-│   │   │   ├── google_sheets_repo.py  #     PostRepository → Google Sheets
-│   │   │   ├── column_map.py          #     컬럼 매핑 (A~AH, 34열)
-│   │   │   ├── in_memory_repo.py      #     테스트용 InMemory 구현
-│   │   │   └── json_site_profile.py   #     SiteProfile JSON 어댑터
-│   │   ├── seo/                       #   SEO 어댑터 (7개)
-│   │   │   ├── indexing_checker.py    #     GSC 색인 확인
-│   │   │   ├── indexing_submitter.py  #     Google Indexing API
-│   │   │   ├── internal_linker.py     #     내부 링크 전략
-│   │   │   └── html_optimizer.py      #     HTML 최적화
-│   │   ├── notification/              #   알림 (Slack, Telegram, Null)
-│   │   └── config.py                  #   환경 설정
-│   └── interface/
-│       └── cli.py                     # Layer 3: Composition Root (진입점)
-│
-├── n8n/                               # Pipeline A — 콘텐츠 생성
-│   ├── workflow_complete.json         #   n8n 워크플로우 (22노드)
-│   ├── prompts/                       #   LLM 프롬프트 (4종)
-│   │   ├── prompt_a_terminology.md    #     용어 정의
-│   │   ├── prompt_b_comparison.md     #     비교 분석
-│   │   ├── prompt_c_troubleshooting.md#     에러 해결
-│   │   └── prompt_d_verification.md   #     교차 검증
-│   └── code_nodes/                    #   n8n JavaScript 노드 (11개)
-│       ├── route_prompt.js            #     키워드 유형 판별
-│       ├── build_llm_request.js       #     LLM 요청 빌더
-│       ├── parse_json.js              #     Lenient JSON 파서
-│       └── ...                        #     (8개 추가)
-│
-├── tests/                             # 테스트 (56파일, 431건)
-│   ├── unit/                          #   단위 테스트
-│   │   ├── domain/                    #     엔티티, VO, 서비스 (20+)
-│   │   ├── application/               #     유스케이스 (10+)
-│   │   └── infrastructure/            #     어댑터 (10+)
-│   ├── integration/                   #   통합 테스트 (Google Sheets, 브라우저)
-│   ├── e2e/                           #   E2E 테스트 (전체 발행 흐름)
-│   └── fixtures/                      #   테스트 데이터
-│
-├── scripts/                           # 유틸리티 스크립트
-│   ├── update_dashboard.py            #   성과 대시보드 자동 업데이트
-│   └── add_keywords.py                #   키워드 일괄 추가
-│
-├── docs/                              # 문서
-│   ├── EXECUTION_GUIDE.md             #   실행 방법 가이드
-│   ├── SHEETS_GUIDE.md                #   Google Sheets 사용 가이드
-│   └── superpowers/                   #   설계 문서 (plans + specs)
-│
-├── docker-compose.yml                 # n8n Docker 설정
-├── Makefile                           # 빌드/테스트/품질 명령어
-├── pyproject.toml                     # Python 패키지 설정
-├── site_profile.json                  # 카테고리 매핑 + 키워드 분류
-├── .env.example                       # 환경 변수 템플릿
-├── run_pipeline_b.sh                  # Pipeline B cron 실행 스크립트
-├── check_status.sh                    # 파이프라인 상태 모니터링
-├── check_last_run.sh                  # 최근 실행 결과 확인
-├── masterplan_v2.3.md                 # 마스터 플랜 (Phase 1~7)
-└── process.md                         # 개발 프로세스 추적
-```
+구현은 [발행 처리](src/application/use_cases/publish_selected_post.py)와 [중단 기록 및 재개 검사](src/infrastructure/persistence/json_publish_pause.py)에서 확인할 수 있다.
 
-## 빠른 시작
+## 개발 이력
 
-### 1. 설치
+| 시기 | 주요 변화 |
+|---|---|
+| 2026년 2월 말 | [저장소 초기화](https://github.com/KIMSANGHYEON93/blog-automation/commit/966eaf180686efd6e50e6be45ce8a790e7f2bf60) 후 도메인·애플리케이션·인프라·인터페이스의 [네 계층](https://github.com/KIMSANGHYEON93/blog-automation/commit/4a4a6bf29d1aaf09f60ccd4cfa0fe2b769112a98)을 구현하고 [n8n 생성 흐름](https://github.com/KIMSANGHYEON93/blog-automation/commit/f852b311902d578724498088e5df4379c3023588)을 연결했다. |
+| 3~4월 | 티스토리 발행 단계에 HTML 최적화를 적용하고 [중복 키워드 판정](https://github.com/KIMSANGHYEON93/blog-automation/commit/b3dcb20fbcc6f809d3e584cf12701ea2434e599c), 실패 복구, [반응형 이미지와 주요 이미지 우선 로딩](https://github.com/KIMSANGHYEON93/blog-automation/commit/88c65066947950baaac2f3b0ce5032b09ba15062)을 개선했다. |
+| 9월 | 네이버 발행과 웹 대시보드를 추가하고 [발행 결과 불명 표시](https://github.com/KIMSANGHYEON93/blog-automation/commit/c45b2316d915d6ac6ef4bf33cf30b96df364b19e)와 [게시 후 자동 점검](https://github.com/KIMSANGHYEON93/blog-automation/commit/258150485115bbda08ae89bd2fade73a29e2e808)을 도입했다. |
+| 10월 | [통합 대시보드](https://github.com/KIMSANGHYEON93/blog-automation/commit/ca25dd90ab91b3f52d2da2d9a8495ce230051a4c)에서 블로그를 전환할 수 있게 했다. [직접 올린 사진 미리보기](https://github.com/KIMSANGHYEON93/blog-automation/commit/028a6830499ebbb6736a6673bfbfcae6f4e95329)와 로그인 세션 확인을 개선했다. |
+| 11월 | [지속적 통합 검사](https://github.com/KIMSANGHYEON93/blog-automation/commit/2b1647000677ed947224d95b5267be19b2c12bee), [네이버 경험 문단 입력](https://github.com/KIMSANGHYEON93/blog-automation/pull/20), [목록 페이지 처리와 캐시](https://github.com/KIMSANGHYEON93/blog-automation/commit/86eb559102c18fd63cd6fd9599896aadd8640ce9)를 추가했다. |
+| 12월 | [승인 예약](https://github.com/KIMSANGHYEON93/blog-automation/pull/43), [사진 사전 준비와 누락 경고](https://github.com/KIMSANGHYEON93/blog-automation/pull/46), [첫 이미지 우선순위 수정](https://github.com/KIMSANGHYEON93/blog-automation/pull/49)을 반영했다. [PR #50](https://github.com/KIMSANGHYEON93/blog-automation/pull/50)에서 운영 지표를 갱신했다. PR #51은 위 전환 절차가 남아 있다. |
+
+[전체 커밋 이력](https://github.com/KIMSANGHYEON93/blog-automation/commits/master/) · [운영 진행 현황](https://github.com/KIMSANGHYEON93/blog-automation/blob/0523ea42bc33b02e9d490bf0585833054f7d3b95/process.md) · [운영 프로젝트 리뷰](https://github.com/KIMSANGHYEON93/blog-automation/blob/0523ea42bc33b02e9d490bf0585833054f7d3b95/PROJECT_REVIEW.md)
+
+## 검증 결과를 읽는 법
+
+| 기준 | 검증 범위와 결과 |
+|---|---|
+| PR #50 문서의 운영 기준 | 코드 `2bb6649`에서 단위 1,817건과 n8n 152건 통과. 도메인·애플리케이션 커버리지 97.23%. 12월 21일 시트 백업에는 티스토리 399건, 네이버 18건이 발행완료로 기록됐다. |
+| [PR #51 기능 커밋](https://github.com/KIMSANGHYEON93/blog-automation/commit/4b3c8cc5912244c77d0285d353171716d9885148) 담당자 보고 | 전체 단위 테스트 1,857건과 n8n 테스트 152건 통과. |
+| PR #51 독립 검토 보고 | 별도 검증 700건과 장애 시나리오 12조합을 확인했다. 전체 테스트 수에 더하지 않는다. 운영 배포 결과는 아직 없다. |
+
+## 개발 환경과 빠른 시작
+
+Python 3.9 이상과 Node.js를 준비한다. 저장소 루트에서 격리된 환경을 만들고 외부 발행 없이 단위 검사부터 실행한다.
 
 ```bash
-git clone <repository-url>
-cd blog-automation
-pip install -e ".[dev]"
-docker compose up -d
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+make test-unit
+make test-n8n
 ```
 
-### 2. 환경 변수
+실제 연동은 [실행 방법](docs/EXECUTION_GUIDE.md)과 [시트 구조](docs/SHEETS_GUIDE.md)를 확인한 뒤 설정한다. 계정 정보, 인증 파일, 운영 백업은 저장소에 올리지 않는다.
 
-```bash
-cp .env.example .env
-# .env 파일에 KAKAO_ID, KAKAO_PW, TISTORY_BLOG, GOOGLE_CREDS 등 설정
-```
+## 코드 구조
 
-### 3. 실행
+- [도메인](src/domain/)에서 원고 상태와 발행·사진 정책을 정의한다.
+- [애플리케이션](src/application/)에서 생성 후 검증, 발행, 수정과 복구 절차를 조합한다.
+- [인프라](src/infrastructure/)에서 브라우저, 시트, 알림과 로컬 저장소를 연결한다.
+- [인터페이스](src/interface/)에서 명령행과 웹 대시보드를 제공한다. [n8n](n8n/)은 생성 워크플로와 프롬프트를 관리한다.
 
-```bash
-# Pipeline B: 발행대기 글 자동 발행
-python -m src.interface.cli
+## 티스토리 CLI 명령어
 
-# Pipeline A: n8n 웹 UI에서 워크플로우 활성화
-open http://localhost:5678
-```
-
-> 상세 설정은 [실행 방법 가이드](docs/EXECUTION_GUIDE.md) 참고
-
-## CLI 명령어
+기본 명령은 실제 글을 발행한다. 복구·수정·동기화 명령도 운영 데이터를 바꿀 수 있다.
 
 ```bash
 python -m src.interface.cli                   # 기본 발행 (고스트 복구 → 발행 → CWV)
@@ -187,70 +95,6 @@ python -m src.interface.cli --discover-keywords # GSC 키워드 발굴
 python -m src.interface.cli --sync-categories  # 카테고리 동기화
 python -m src.interface.cli --recover-failed   # 실패 글 일괄 복구
 python -m src.interface.cli --publish-pages    # AdSense 필수 페이지 발행
-```
-
-## Google Sheets 구조
-
-스프레드시트 `keyword_calendar_v2`에 5개 탭:
-
-| 탭 | 용도 |
-|----|------|
-| **키워드 캘린더** | 전체 키워드 + 콘텐츠 + 발행 데이터 (34열) |
-| **성과 대시보드** | 주간 KPI (Pipeline A/B + SEO 성과) |
-| **키워드 피라미드** | 허브-스포크 내부 링크 설계 맵 |
-| **파이프라인 로그** | 발행 이력 추적 |
-| **사용 가이드** | 탭 설명 + QA 기준 |
-
-키워드 캘린더 핵심 컬럼:
-
-| 영역 | 열 | 내용 |
-|------|-----|------|
-| 기획 메타 | A~I | No, 키워드, 카테고리, 검색볼륨, 난이도, 우선순위, 예정일 |
-| 상태 | J | 대기/발행대기/발행중/발행완료/발행실패/수정대기 |
-| 생성 데이터 | K~P | 제목, 메타설명, 태그, FAQ스키마, 참고자료, 본문 |
-| 발행/운영 | Q~Y | 발행URL, 발행일시, 색인여부, 에러, SERP, 검증결과 |
-| 확장 운영 | Z~AH | 생성일시, 썸네일, 엔트리ID, CWV, 수정이력 |
-
-> 상세 사용법은 [Google Sheets 사용 가이드](docs/SHEETS_GUIDE.md) 참고
-
-## 아키텍처
-
-### DDD 4-Layer + 의존성 역전
-
-```
-┌─────────────────────────────────────────┐
-│           Interface Layer               │
-│         (cli.py — Composition Root)     │
-└────────────┬───────────────┬────────────┘
-             │               │
-             ▼               ▼
-┌────────────────┐  ┌─────────────────────────┐
-│ Application    │  │ Infrastructure          │
-│ (Use Cases)    │  │ (Adapters)              │
-│                │  │                         │
-│ PublishPosts   │  │ GoogleSheetsRepo        │
-│ ResetStuck     │  │ SeleniumAdapter         │
-│ CheckIndexing  │  │ TistoryEditor (7모듈)   │
-│ RevisePost     │  │ KakaoAuth              │
-│ BatchRecover   │  │ CWV/Indexing/Sitemap   │
-└───────┬────────┘  └────────┬────────────────┘
-        │                    │
-        ▼                    ▼
-┌──────────────────────────────────────────┐
-│             Domain Layer                  │
-│    (Entities, Value Objects, Ports)       │
-│    ※ 외부 의존성 ZERO — 순수 Python      │
-└──────────────────────────────────────────┘
-```
-
-### Post 상태 머신
-
-```
-대기 → 발행대기 → 발행중 → 발행완료
-                    ↓
-                 발행실패 → 발행대기 (자동 복구)
-                    ↓
-                 수정대기 → 수정중 → 발행완료
 ```
 
 ## 테스트 & 품질
@@ -282,8 +126,8 @@ make quality        # 전체 품질 게이트
 | [SEO 설정 가이드](SEO_SETUP_GUIDE.md) | GSC, 네이버 서치어드바이저 등록 |
 | [AdSense 페이지 가이드](ADSENSE_PAGES_GUIDE.md) | 필수 페이지 자동 발행 |
 | [성과 대시보드](DASHBOARD.md) | 발행 현황, KPI |
-| [프로젝트 리뷰](PROJECT_REVIEW.md) | 프로젝트 요약 |
-| [개발 프로세스](process.md) | 개발 이력 추적 |
+| [프로젝트 리뷰](PROJECT_REVIEW.md) | 현재 브랜치의 프로젝트 요약 |
+| [개발 프로세스](process.md) | 현재 브랜치의 개발 이력 |
 | [CLAUDE.md](CLAUDE.md) | Claude Code 에이전트 설정 |
 
 ## 라이선스

@@ -26,6 +26,7 @@ class ReviseSelectedPostUseCase:
     def __init__(
         self, repo: PostRepository, browser: BrowserPort, lock: PipelineLockPort,
         enricher: InternalLinkEnricher | None = None,
+        strict_placeholders: bool = False,
     ):
         """enricher: 있으면 자동 수정(RevisePostsUseCase)처럼 관련 글·내부 링크를 다시 붙인다
         (티스토리). 티스토리 본문 변환은 post.internal_link_map이 없으면 내부 링크를 넣지 않는다."""
@@ -33,6 +34,7 @@ class ReviseSelectedPostUseCase:
         self._browser = browser
         self._lock = lock
         self._enricher = enricher
+        self._strict_placeholders = strict_placeholders  # 네이버만: 남은 [[…]] 차단(#28)
 
     def execute(self, row_index: int) -> ManualPublishResult:
         if not self._lock.acquire():
@@ -40,11 +42,12 @@ class ReviseSelectedPostUseCase:
         try:
             # 잠금 뒤에 읽는다 — 그 사이 자동 수정이 끝냈을 수 있다
             post = next((p for p in self._repo.find_all() if p.row_index == row_index), None)
-            if post is None or not post.is_revisable():
+            blockers = post.revision_blockers(self._strict_placeholders) if post else []
+            if post is None or blockers:
                 return ManualPublishResult.rejected(
                     row_index,
                     "수정대기 상태이고 본문과 글 번호가 있는 글만 수정 발행할 수 있습니다"
-                    + (f" ({', '.join(post.revision_blockers())})" if post else ""),
+                    + (f" ({', '.join(blockers)})" if post else ""),
                 )
             self._browser.start()
             try:

@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.services.photo_gate import PhotoGate
 from src.application.use_cases.publish_posts import is_platform_limit
 from src.domain.entities.post import (  # noqa: F401 — 기존 import 경로 유지
-    EXPERIENCE_PLACEHOLDER,
     MIN_QUALITY_SCORE,
     Post,
 )
@@ -22,6 +22,7 @@ from src.domain.exceptions import DailyPublishLimitError
 from src.domain.ports.browser_port import BrowserPort
 from src.domain.ports.pipeline_lock_port import PipelineLockPort
 from src.domain.ports.post_repository import PostRepository
+from src.domain.ports.publish_pause import PendingPublication, PublishPause, Restore
 from src.domain.services.publish_policy import (  # noqa: F401
     DUPLICATE_THRESHOLD,
     claimed_keywords,
@@ -35,8 +36,6 @@ logger = logging.getLogger(__name__)
 LOGIN_FAILED = "로그인 실패"
 # 잠금(.pipeline_b.lock)은 자동 실행과 대시보드 두 탭(발행·수정·다시 로그인)이 함께 쓴다.
 # 누가 쥐었는지는 알 수 없으니 자동 실행으로 단정하지 않는다(#40)
-# 자동 발행(#16)이 잠금 안에서 다시 읽은 글의 승인을 확인하지 못했을 때
-NOT_APPROVED_MESSAGE = "자동 발행 승인 없음 (승인 취소 또는 승인 뒤 본문 변경)"
 LOCK_BUSY_MESSAGE = (
     "다른 작업(자동 실행 또는 다른 탭의 발행·로그인)이 진행 중 — 끝난 뒤 다시 시도하세요"
 )
@@ -69,9 +68,12 @@ class ManualPublishResult:
         return cls(ManualPublishOutcome.FAILED, row_index, message)
 
 
-def publish_blockers(post: Post) -> list[str]:
-    """발행을 막는 사유 목록 (비어 있으면 발행 가능). 자동 발행과 같은 Post.publish_blockers."""
-    return post.publish_blockers()
+def publish_blockers(post: Post, strict_placeholders: bool = False) -> list[str]:
+    """발행을 막는 사유 목록 (비어 있으면 발행 가능). 자동 발행과 같은 Post.publish_blockers.
+
+    strict_placeholders: 네이버만 — 사진 표시가 아닌 [[…]] 자리표시가 남으면 막는다(#28).
+    """
+    return post.publish_blockers(strict_placeholders)
 
 
 class PublishSelectedPostUseCase:
@@ -83,40 +85,47 @@ class PublishSelectedPostUseCase:
         quota: QuotaManager,
         lock: PipelineLockPort,
         photo_gate: PhotoGate | None = None,
+        strict_placeholders: bool = False,
+        pause: PublishPause | None = None,
+        automatic: bool = False,
     ):
+        self._pause = pause
+        self._automatic = automatic
         self._repo = repo
         self._browser = browser
+        self._strict_placeholders = strict_placeholders  # 네이버만(#28)
         self._enricher = enricher
         self._quota = quota
         self._lock = lock
         # 네이버만(#20): AI 사진을 미리 만들지 않았거나 빠진 자리가 남은 글은 발행하지 않는다
         self._photo_gate = photo_gate
 
-    def execute(
-        self, row_index: int, require_auto_publish_approval: bool = False,
-    ) -> ManualPublishResult:
-        """require_auto_publish_approval: 자동 발행(#16) — 잠금 안에서 다시 읽은 글이
-        지금도 승인 상태일 때만 발행한다(선택 뒤 대시보드에서 취소·편집했을 수 있다)."""
+    def execute(self, row_index: int) -> ManualPublishResult:
         # 잠금을 먼저 잡고 시트를 읽는다 — 잠금 전에 읽은 상태·쿼터·중복 판단은 그 사이
         # 자동 실행이 바꿨을 수 있다(오래된 판단으로 발행하지 않기)
         if not self._lock.acquire():
             return ManualPublishResult.rejected(row_index, LOCK_BUSY_MESSAGE)
         try:
-            return self._execute_locked(row_index, require_auto_publish_approval)
+            if self._automatic and self._pause and self._pause.reason():
+                return ManualPublishResult.rejected(row_index, "자동 발행 중단 중")
+            if self._pause and not self._automatic and not self._pause.reconciled(self._verify):
+                return ManualPublishResult.rejected(
+                    row_index, "이전 발행 결과와 시트가 일치하는지 확인 후 재시도하세요.",
+                )
+            return self._execute_locked(row_index)
         finally:
             self._lock.release()
 
-    def _execute_locked(
-        self, row_index: int, require_auto_publish_approval: bool,
-    ) -> ManualPublishResult:
+    def _verify(self, pending: PendingPublication) -> bool:
+        return pending.confirmed_by(self._repo)
+
+    def _execute_locked(self, row_index: int) -> ManualPublishResult:
         all_posts = self._repo.find_all()
         post = next((p for p in all_posts if p.row_index == row_index), None)
         if post is None:
             return ManualPublishResult.rejected(row_index, f"{row_index}행 게시물을 찾을 수 없음")
-        if require_auto_publish_approval and not post.is_auto_publish_approved():
-            return ManualPublishResult.rejected(row_index, NOT_APPROVED_MESSAGE)
 
-        blockers = publish_blockers(post)
+        blockers = publish_blockers(post, self._strict_placeholders)
         if self._photo_gate is not None:
             blockers += self._photo_gate.blockers(post)
         if blockers:
@@ -150,8 +159,53 @@ class PublishSelectedPostUseCase:
             self._browser.stop()
 
     def _publish(self, post: Post) -> ManualPublishResult:
-        post.mark_publishing()
-        self._repo.save(post)
+        if self._pause is None:
+            post.mark_publishing()
+            self._repo.save(post)
+            return self._publish_post(post)
+        manual = None if self._automatic else self._verify
+        with self._pause.protect(post.row_index, manual) as finish:
+            post.mark_publishing()
+            try:
+                self._repo.save(post)
+            except Exception:
+                # 외부 호출 전 저장 예외만 대기 행으로 복구할 수 있다.
+                pending = PendingPublication(post.row_index, date.today(), before_call=True)
+                try:
+                    unchanged = self._verify(pending)
+                except Exception:
+                    logger.exception("발행 요청 전 시트 원본 확인 실패")
+                    unchanged = False
+                finish(Restore.PREVIOUS if unchanged else pending)
+                raise
+
+            try:
+                result = self._publish_post(post)
+            except Exception:
+                if post.status == PostStatus.PUBLISHED and post.published_at:
+                    finish(PendingPublication(post.row_index, post.published_at.date(),
+                                              post.published_url))
+                elif post.status != PostStatus.PUBLISHING and not post.is_publish_unconfirmed():
+                    finish(self._failure_state(post))
+                raise
+            if result.outcome is ManualPublishOutcome.PUBLISHED:
+                try:
+                    finish(None)
+                except OSError:
+                    logger.exception("발행 후 보호 기록 해제 실패")
+                    return ManualPublishResult(result.outcome, post.row_index,
+                                               "발행 완료 — 자동 발행 재개 실패", result.url)
+            else:
+                finish(self._failure_state(post))
+            return result
+
+    def _failure_state(self, post: Post) -> str | Restore:
+        if (self._automatic and post.status == PostStatus.FAILED
+                and not post.is_publish_unconfirmed()):
+            return f"{post.row_index}행 — {post.error_message}"
+        return Restore.PREVIOUS
+
+    def _publish_post(self, post: Post) -> ManualPublishResult:
         try:
             result = self._browser.publish(post)
         except DailyPublishLimitError as e:

@@ -35,12 +35,11 @@ from src.application.use_cases.edit_post import (
 from src.application.use_cases.list_posts import PostPage, PostQuery, PostSummary
 from src.application.use_cases.register_keyword import DuplicateKeywordError
 from src.domain.exceptions import InvalidStatusTransitionError
+from src.domain.ports.publish_pause import PendingPublication, PublishPause
 from src.domain.services.secret_masking import mask_secrets
 from src.domain.value_objects.post_status import PostStatus
 from src.interface.web.auth import AdminAuthenticator, LoginThrottle
-from src.interface.web.auto_publish import register_auto_publish_routes
 from src.interface.web.cache import RefreshingCache
-from src.interface.web.experience import register_experience_route
 from src.interface.web.generation import N8N_TIMEOUT_SECONDS
 from src.interface.web.jobs import JobState, PublishJobRunner
 from src.interface.web.password_reset import MIN_PASSWORD_LENGTH, PasswordChanger
@@ -58,7 +57,7 @@ JOB_REFRESH_SECONDS = 3
 # 있으면 자동 실행이 [SKIP]으로 조용히 건너뛰어진다. launchd 시각을 바꾸면 여기도 바꿀 것
 AUTOMATION_TIMES = (time(0, 0), time(7, 30), time(8, 30), time(9, 0), time(10, 0), time(11, 0),
                     time(14, 0), time(14, 30))
-# 07:30 = 네이버 세션 아침 점검, 11:00 = 네이버 승인 글 자동 발행(#16) — 둘 다 같은 락을 잡는다
+# 07:30 = 네이버 세션 아침 점검, 11:00 = 네이버 자동 발행(#28, 승인 없음) — 둘 다 같은 락을 잡는다
 MAX_CAPTURE_URL = 500
 AUTOMATION_GUARD = timedelta(minutes=20)  # 네이버 발행(사진 5장) 소요 시간보다 넉넉하게
 SECURITY_HEADERS = {
@@ -103,6 +102,8 @@ class SecretMaskingFilter(logging.Filter):
 
 
 class PostReader(Protocol):
+    def confirm_publication(self, pending: PendingPublication) -> bool: ...
+
     def execute(self, query: PostQuery) -> PostPage: ...
 
     def get(self, row_index: int) -> PostSummary | None: ...
@@ -172,7 +173,8 @@ def create_app(
     after_write: Callable[[], None] | None = None,  # 시트를 고친 POST 뒤 — 목록 캐시 비우기
     password_changer: PasswordChanger | None = None,  # 있으면 '비밀번호 변경' 화면(#35)
     generate_schedule: time | None = None,  # n8n 예약 생성 시각 — 근처의 '지금 생성'은 경고(#40)
-    auto_publish_time: time | None = None,  # 네이버 승인 글 자동 발행 시각(#16) — 있으면 승인 버튼
+    pause: PublishPause | None = None,
+    auto_publish_time: time | None = None,  # 네이버 자동 발행 시각(#28) — 있으면 안내 문구
     photo_desk: PhotoDesk | None = None,  # 네이버 AI 사진 미리 만들기·빠짐 표시(#20)
 ) -> Flask:
     if len(secret_key) < 16:
@@ -214,13 +216,15 @@ def create_app(
     app.jinja_env.globals["keyword_limit"] = keyword_limit
     app.jinja_env.globals["hub_tabs"] = HUB_TABS if hub_tab else ()
     app.jinja_env.globals["hub_tab"] = hub_tab
+    app.jinja_env.globals["auto_publish_time"] = (
+        auto_publish_time.strftime("%H:%M") if auto_publish_time is not None else None
+    )
     _register_auth_routes(app, authenticator, login_throttle)
     if password_changer is not None:
         _register_password_route(app, password_changer, login_throttle)
-    _register_dashboard_routes(app, list_posts, job_runner, clock)
+    _register_dashboard_routes(app, list_posts, job_runner, clock, pause)
     if edit_post is not None:
         _register_edit_routes(app, edit_post)
-        register_experience_route(app, edit_post, list_posts, job_runner)
         if photo_store is not None:
             _register_photo_route(
                 app, edit_post, photo_store,
@@ -228,8 +232,6 @@ def create_app(
             )
         if doc_capture is not None:
             _register_doc_capture_route(app, edit_post, doc_capture, clock)
-        if auto_publish_time is not None:
-            register_auto_publish_routes(app, edit_post, auto_publish_time, clock)
     _register_check_routes(app, list_posts, job_runner, preview, preview_raw, clock,
                            generate_schedule)
     if keywords is not None:
@@ -456,7 +458,21 @@ def _parse_status(raw: str) -> PostStatus | None:
 
 def _register_dashboard_routes(
     app: Flask, reader: PostReader, runner: PublishJobRunner, clock: Callable[[], datetime],
+    pause: PublishPause | None,
 ) -> None:
+    if pause is not None:
+        @app.post("/auto-publish/resume")
+        def resume_auto_publish():  # type: ignore[no-untyped-def]
+            try:
+                if pause.resume(request.form.get("pause_id", ""), reader.confirm_publication):
+                    flash("다음 예약 시각부터 자동 발행을 재개합니다.", "info")
+                else:
+                    flash("재개 실패 — 현재 발행 상태와 시트의 발행일·URL을 확인하세요.", "error")
+            except OSError:
+                logger.exception("자동 발행 재개 실패")
+                flash("재개 실패 — 중단 기록의 파일 권한을 확인하세요.", "error")
+            return redirect(url_for("index"))
+
     @app.get("/")
     def index():  # type: ignore[no-untyped-def]
         status = _parse_status(request.args.get("status", ""))
@@ -469,8 +485,9 @@ def _register_dashboard_routes(
             status=status, search=search, page=page_no,
             per_page=PAGE_SIZE, hidden=IN_PROGRESS,
         ))
+        reason, pause_id = pause.snapshot() if pause else (None, None)
         return render_template(
-            "dashboard.html", page=page,
+            "dashboard.html", page=page, pause_reason=reason, pause_id=pause_id,
             statuses=[s for s in PostStatus if s not in IN_PROGRESS],
             selected_status=status, search=search,
             active_job=runner.active_job(), recent_jobs=runner.recent()[:5],
@@ -481,7 +498,10 @@ def _register_dashboard_routes(
         post = reader.get(row_index)
         if post is None:
             abort(404)
-        return render_template("post_detail.html", post=post, active_job=runner.active_job())
+        return render_template(
+            "post_detail.html", post=post, active_job=runner.active_job(),
+            pause_reason=pause.reason() if pause else None,
+        )
 
     @app.post("/posts/<int:row_index>/publish")
     def publish(row_index: int):  # type: ignore[no-untyped-def]
@@ -724,7 +744,7 @@ def _register_photo_route(
         flash("사진을 넣었습니다. 본문의 [[사진:…]] 줄이 사진 자리이고, "
               "줄을 옮기면 위치가 바뀝니다.", "success")
         if on_uploaded is not None and on_uploaded(row_index):  # 빠진 AI 사진 표시 해제(#20)
-            flash("빠진 AI 사진 표시를 해제했습니다 — 이제 자동 발행 승인·발행할 수 있습니다.",
+            flash("빠진 AI 사진 표시를 해제했습니다 — 이제 발행할 수 있습니다(자동 발행 대상).",
                   "success")
         if post.status == PostStatus.REVISION_PENDING:
             flash("발행된 글이라 수정대기로 바꿨습니다. "

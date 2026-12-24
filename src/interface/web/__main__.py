@@ -31,7 +31,7 @@ from src.application.use_cases.generate_keywords_from_terms import (
 )
 from src.application.use_cases.list_posts import ListPostsUseCase, PostSummary
 from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
-from src.application.use_cases.publish_approved_post import PublishApprovedPostUseCase
+from src.application.use_cases.publish_ready_post import PublishReadyPostUseCase
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
     ManualPublishResult,
@@ -68,6 +68,7 @@ from src.infrastructure.persistence.json_photo_checks import (
     DEFAULT_PHOTO_CHECKS_PATH,
     JsonPhotoCheckStore,
 )
+from src.infrastructure.persistence.json_publish_pause import JsonPublishPause
 from src.infrastructure.persistence.json_site_profile import JsonSiteProfileAdapter
 from src.infrastructure.persistence.sheets_brain_term_adapter import SheetsBrainTermAdapter
 from src.infrastructure.seo.naver_searchad import NaverSearchAdKeywordAdapter
@@ -116,6 +117,7 @@ LIST_MAX_STALE_SECONDS = 10 * 60
 HUB_LAUNCHD_LABEL = "com.blog-automation.dashboard-hub"
 # 네이버 AI 사진 미리 만들기(#20) — 로컬에만 둔다(시트 쓰기·스키마 변경 없음)
 AI_PHOTO_DIR = PROJECT_ROOT / DEFAULT_AI_PHOTO_DIR
+NAVER_PAUSE = JsonPublishPause(PROJECT_ROOT / ".naver_publish_pause.json")
 PHOTO_CHECKS_PATH = PROJECT_ROOT / DEFAULT_PHOTO_CHECKS_PATH
 
 logger = logging.getLogger(__name__)
@@ -170,7 +172,10 @@ def _load_site_profile(config: Config) -> SiteProfile | None:
 def _naver_photos(
     config: Config, repo: GoogleSheetsPostRepository,
 ) -> tuple[PhotoGate, PrepareAiPhotosUseCase]:
-    """네이버 AI 사진 점검(#20): 승인 전에 미리 만들고, 빠진 자리가 남으면 승인·발행을 막는다."""
+    """네이버 AI 사진 점검(#20): 발행 전에 미리 만들고, 빠진 자리가 남으면 발행을 막는다.
+
+    11:00 자동 발행은 아직 안 만든 글의 사진을 스스로 만든다(#28).
+    """
     photos = NaverAiPhotos(
         pollinations_fetch(os.getenv("POLLINATIONS_API_KEY", "")), PhotoCache(AI_PHOTO_DIR),
     )
@@ -215,9 +220,22 @@ def _build_publisher(  # type: ignore[no-untyped-def]
             quota=QuotaManager(daily_limit=profile.daily_limit),
             lock=DirectoryPipelineLock(LOCK_DIR),
             photo_gate=gate,
+            pause=NAVER_PAUSE if profile.name == "naver" else None,
+            strict_placeholders=profile.name == "naver",  # 남은 [[…]] 자리표시 차단(#28)
         )
         logger.info(f"[{profile.name}] 수동 발행 시작: row={row_index}")
-        result = use_case.execute(row_index)
+        try:
+            result = use_case.execute(row_index)
+        except Exception:
+            if profile.name == "naver":
+                try:
+                    naver_notifier(config).send(
+                        f"[네이버 수동 발행] {row_index}행 처리 오류 — 재시도 전 실제 발행 결과와 "
+                        "시트 기록을 확인하세요.", level="ERROR",
+                    )
+                except Exception:
+                    logger.exception("네이버 수동 발행 오류 알림 실패")
+            raise
         _record_photo_failures(prepare, row_index, failures)
         if profile.name == "naver":
             notify_login_failure(result, naver_notifier(config), dashboard_url(os.environ))
@@ -308,6 +326,7 @@ def _build_reviser(  # type: ignore[no-untyped-def]
             ),
             lock=DirectoryPipelineLock(LOCK_DIR),
             enricher=enricher,
+            strict_placeholders=not tistory,  # 네이버만 남은 [[…]] 자리표시 차단(#28)
         )
         logger.info(f"[{profile.name}] 수정 발행 시작: row={row_index}")
         result = use_case.execute(row_index)
@@ -455,7 +474,10 @@ def _build_app(
     return create_app(
         authenticator=changer.authenticator,
         password_changer=changer,
-        list_posts=ListPostsUseCase(repo, snapshot=lambda: _required(listing.get())),
+        list_posts=ListPostsUseCase(
+            repo, snapshot=lambda: _required(listing.get()),
+            strict_placeholders=profile.name == "naver",  # 화면 사유도 발행과 같게(#28)
+        ),
         after_write=listing.invalidate,
         job_runner=PublishJobRunner(
             publish=_build_publisher(config, repo, profile, photos),
@@ -478,7 +500,7 @@ def _build_app(
             ),
             photos=photos[1].execute if photos is not None else None,
         ),
-        edit_post=EditPostUseCase(repo, photo_gate=photos[0] if photos is not None else None),
+        edit_post=EditPostUseCase(repo),
         preview=(
             _naver_preview
             if profile.name == "naver"
@@ -509,19 +531,33 @@ def _build_app(
         generate_schedule=(
             NAVER_GENERATE_SCHEDULE if profile.name == "naver" else TISTORY_GENERATE_SCHEDULE
         ),
-        # '자동 발행 승인' 버튼은 네이버만(#16) — launchd naver-publish가 이 시각에 발행한다
+        # 네이버만: '자동 발행 대상' 안내 시각(#28) — launchd naver-publish가 이 시각에 발행한다
+        pause=NAVER_PAUSE if profile.name == "naver" else None,
         auto_publish_time=NAVER_AUTO_PUBLISH_TIME if profile.name == "naver" else None,
         photo_desk=PhotoDesk(*photos) if photos is not None else None,
     )
 
 
 def _publish_approved() -> int:
-    """launchd com.blog-automation.naver-publish(11:00) — 승인된 네이버 글 1건 자동 발행(#16).
+    """launchd com.blog-automation.naver-publish(11:00) — 발행 가능한 네이버 글 1건 자동 발행.
+
+    #16에서는 사람이 승인한 글만, #28부터는 승인 없이 품질 게이트를 통과한 글을 오래된 행부터.
+    명령 이름(publish-approved)은 설치된 plist와 맞추려고 그대로 둔다.
 
     run_pipeline_b.sh를 거치지 않는다: 그 스크립트가 .pipeline_b.lock을 먼저 잡으면 아래
     PublishSelectedPostUseCase가 같은 락을 못 잡아 늘 거부된다. 락은 use case가 직접 잡고,
     브라우저는 use case의 finally에서 닫는다. 로그인은 저장된 세션 확인만 한다(relogin 없음).
     """
+    if reason := NAVER_PAUSE.reason():
+        logger.warning("네이버 자동 발행 중단 중: %s", reason)
+        try:
+            NAVER_PAUSE.remind(lambda: naver_notifier(Config.from_env()).send_once(
+                f"[네이버] 자동 발행 중지: {reason} — 확인 후 재개해 주세요. "
+                f"{dashboard_url(os.environ)}", level="WARNING",
+            ))
+        except Exception:
+            logger.exception("자동 발행 중지 알림 전송 실패")
+        return 0
     config = Config.from_env()
     config.validate_naver()
     profile = resolve_platform("naver", config)
@@ -531,17 +567,22 @@ def _publish_approved() -> int:
     )
     gate, prepare = _naver_photos(config, repo)
     failures: list[tuple[str, str]] = []
+    quota = QuotaManager(daily_limit=profile.daily_limit)
     selected = PublishSelectedPostUseCase(
         repo=repo,
         browser=make_browser(profile, config, PROJECT_ROOT, build_notification(), None,
                              photo_failures=failures),
         enricher=InternalLinkEnricher(InternalLinkService()),
-        quota=QuotaManager(daily_limit=profile.daily_limit),
+        quota=quota,
         lock=DirectoryPipelineLock(LOCK_DIR),
         photo_gate=gate,
+        strict_placeholders=True, pause=NAVER_PAUSE, automatic=True,
     )
-    result = PublishApprovedPostUseCase(
+    result = PublishReadyPostUseCase(
         repo, selected, naver_notifier(config), dashboard_url(os.environ), photo_gate=gate,
+        photo_preparer=prepare,  # 사진을 아직 안 만든 글은 먼저 만든다(#28 결정 A)
+        quota=quota,  # 오늘 이미 발행했으면 사진 준비 전에 끝낸다
+        lock=DirectoryPipelineLock(LOCK_DIR),  # 중복 보관은 같은 락 안에서 다시 읽고 쓴다(N1)
     ).execute()
     if result is not None:
         _record_photo_failures(prepare, result.row_index, failures)

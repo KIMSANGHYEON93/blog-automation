@@ -29,12 +29,14 @@ class PhotoCheck:
     """한 글의 마지막 점검. plan_fingerprint가 지금 자리 계획과 다르면 낡은 기록이다.
 
     resolved: 사람이 빠진 자리를 받아들인 방법('사진 올림'·'사진 없이 진행'). 비면 미해제.
+    attempts: 같은 자리 계획으로 연달아 빠진 횟수 — 일시 오류 재시도 상한(#28 N4)의 근거.
     """
 
     plan_fingerprint: str
     gaps: tuple[PhotoGap, ...] = ()
     checked_at: str = ""
     resolved: str = ""
+    attempts: int = 1
 
     @property
     def open_gaps(self) -> tuple[PhotoGap, ...]:

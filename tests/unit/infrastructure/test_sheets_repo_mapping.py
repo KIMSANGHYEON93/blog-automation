@@ -126,21 +126,12 @@ def test_D열_콘텐츠유형을_읽는다():
     assert not post.allows_ai_photos
 
 
-def test_자동_발행_승인은_AN열에_저장하고_읽는다():
+def test_AN열_발행승인지문은_더_이상_쓰지_않는다():
+    """#28: 승인 없이 자동 발행 — 저장할 때 AN열(40번째)을 건드리지 않는다(예전 값은 그대로)."""
     sheet = FakeSheet()
-    post = Post(row_index=5, keyword="k", auto_publish_approval="abcd|2026-12-09T16:30:05")
-    _repo(sheet).save(post)
-    assert sheet.cells[(5, 40)] == "abcd|2026-12-09T16:30:05"  # AN = 40번째 열
-    back = _repo(sheet)._row_to_post(sheet.row(5), 5)
-    assert back.auto_publish_approval == "abcd|2026-12-09T16:30:05"
-
-
-def test_AN열이_없는_시트는_미승인으로_읽고_쓰지도_않는다():
-    old_row = _row(status="발행대기")[: COL["approved_body_hash"]]  # A~AM까지만
-    assert _repo(FakeSheet())._row_to_post(old_row, 5).auto_publish_approval == ""
-    sheet = FakeSheet(col_count=COL["approved_body_hash"])  # AN 머리글을 아직 안 넣은 격자
-    _repo(sheet).save(Post(row_index=5, keyword="k", auto_publish_approval="x|y"))
-    assert (5, 40) not in sheet.cells
+    sheet.cells[(5, 40)] = "abcd|2026-12-09T16:30:05"
+    _repo(sheet).save(Post(row_index=5, keyword="k"))
+    assert sheet.cells[(5, 40)] == "abcd|2026-12-09T16:30:05"
 
 
 def test_키워드_등록은_빈_뒤쪽_열을_보내지_않는다():

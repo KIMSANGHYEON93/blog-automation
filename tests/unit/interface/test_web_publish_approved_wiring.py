@@ -1,6 +1,6 @@
 """#18 launchd naver-publish(11:00)의 조립 함수 `_publish_approved` — composition root 배선.
 
-시트·브라우저·텔레그램은 가짜로 바꾸고, 진짜 use case 두 개(PublishApprovedPost →
+시트·브라우저·텔레그램은 가짜로 바꾸고, 진짜 use case 두 개(PublishReadyPost →
 PublishSelectedPost)와 진짜 디렉터리 잠금(임시 폴더)을 그대로 엮어 확인한다:
 네이버 탭·쿼터 1건·네이버 봇·대시보드 주소·같은 .pipeline_b.lock·종료 코드.
 """
@@ -12,22 +12,23 @@ from types import SimpleNamespace
 import pytest
 
 from src.domain.entities.post import Post
-from src.domain.services.photo_check_policy import NOT_PREPARED, plan_fingerprint
+from src.domain.ports.notification_port import NotificationPort
+from src.domain.services.photo_check_policy import plan_fingerprint
 from src.domain.value_objects.photo_check import PhotoCheck
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.mock_browser import MockBrowserAdapter
 from src.infrastructure.browser.naver.ai_photos import plan_ai_photos
+from src.infrastructure.image.pollinations_adapter import ImageFetchError
 from src.infrastructure.persistence.in_memory_repo import InMemoryPostRepository
 from src.infrastructure.persistence.json_photo_checks import JsonPhotoCheckStore
 from src.interface.web import __main__ as web_main
 
 BODY = "## 본문\n" + "x" * 3000
 URL = "https://blog.naver.com/sangpedia/1"
-APPROVED_AT = datetime(2026, 12, 9, 8)
 
 
-class _Notifier:
+class _Notifier(NotificationPort):
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
 
@@ -36,11 +37,9 @@ class _Notifier:
         return True
 
 
-def _post(row: int, keyword: str, approved: bool = True, photos_ready: bool = True) -> Post:
+def _post(row: int, keyword: str, score: int = 85, photos_ready: bool = True) -> Post:
     post = Post(row_index=row, keyword=keyword, status=PostStatus.PENDING,
-                content=PostContent(title=keyword, body_markdown=BODY), quality_score=85)
-    if approved:
-        post.approve_for_auto_publish(APPROVED_AT)
+                content=PostContent(title=keyword, body_markdown=BODY), quality_score=score)
     if photos_ready:  # 대시보드에서 'AI 사진 미리 만들기'를 끝낸 글(#20)
         slots = plan_ai_photos(keyword, BODY, allows_ai_photos=True)
         store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
@@ -92,13 +91,14 @@ def wire(monkeypatch, tmp_path):
     monkeypatch.setattr(web_main, "make_browser", fake_browser)
     monkeypatch.setattr(web_main, "build_notification", lambda: None)
     monkeypatch.setattr(web_main, "naver_notifier", fake_naver_notifier)
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", web_main.JsonPublishPause(tmp_path / "pause.json"))
     monkeypatch.setattr(web_main, "LOCK_DIR", lock_dir)
     monkeypatch.setenv("DASHBOARD_EXTRA_HOSTS", "mac.tail.ts.net")
     rec["config"], rec["lock_dir"] = config, lock_dir
     return rec
 
 
-def test_승인된_네이버_글_1건을_네이버_탭_자원으로_발행하고_0으로_끝난다(wire):
+def test_게이트_통과_네이버_글_1건을_승인_없이_네이버_탭_자원으로_발행하고_0으로_끝난다(wire):
     post = _post(2, "OAuth 개념")
     wire["repo"] = InMemoryPostRepository([post])
 
@@ -120,23 +120,24 @@ def test_승인된_네이버_글_1건을_네이버_탭_자원으로_발행하고
     assert not wire["lock_dir"].exists()  # 같은 .pipeline_b.lock을 잡았다가 풀었다
 
 
-def test_승인된_글이_없으면_발행하지_않고_0(wire):
-    wire["repo"] = InMemoryPostRepository([_post(2, "OAuth 개념", approved=False)])
+def test_발행_가능한_글이_없으면_발행하지_않고_사유를_1통_알린_뒤_0(wire):
+    wire["repo"] = InMemoryPostRepository([_post(2, "OAuth 개념", score=60)])
 
     assert web_main._publish_approved() == 0
     assert wire["browsers"][0]["browser"].published_posts == []
-    assert wire["notifier"].sent == []
+    [(message, level)] = wire["notifier"].sent
+    assert level == "WARNING" and "2행" in message and "품질 점수 60" in message
 
 
 def test_하루_한도는_네이버_1건이라_이미_발행했으면_건너뛰고_0(wire):
-    done = _post(3, "다른 글", approved=False)
+    done = _post(3, "다른 글")
     done.status, done.published_at = PostStatus.PUBLISHED, datetime.now()
     post = _post(2, "OAuth 개념")
     wire["repo"] = InMemoryPostRepository([done, post])
 
     assert web_main._publish_approved() == 0
     assert wire["browsers"][0]["browser"].published_posts == []
-    assert post.is_auto_publish_approved()
+    assert post.status == PostStatus.PENDING
 
 
 def test_잠금이_잡혀_있으면_같은_락이라_건너뛰고_0(wire):
@@ -146,7 +147,7 @@ def test_잠금이_잡혀_있으면_같은_락이라_건너뛰고_0(wire):
 
     assert web_main._publish_approved() == 0
     assert wire["browsers"][0]["browser"].published_posts == []
-    assert post.is_auto_publish_approved()
+    assert post.status == PostStatus.PENDING
 
 
 def test_발행_실패면_1로_끝나_헬스_체크가_잡는다(wire):
@@ -163,19 +164,35 @@ def test_로그인_만료면_1로_끝나고_자동_로그인은_하지_않는다
     wire["repo"] = InMemoryPostRepository([post])
 
     assert web_main._publish_approved() == 1
-    assert post.is_auto_publish_approved()
+    assert post.status == PostStatus.PENDING
     assert "다시 로그인" in wire["notifier"].sent[-1][0]
 
 
-def test_AI_사진을_미리_만들지_않은_승인_글은_발행하지_않고_알린다(wire):
+def test_AI_사진을_미리_만들지_않은_글은_먼저_만들고_발행한다(wire):
+    """#28 결정 A: 11:00 자동 발행이 사진을 스스로 만든다(가짜 Pollinations는 성공)."""
+    post = _post(2, "OAuth 개념", photos_ready=False)
+    wire["repo"] = InMemoryPostRepository([post])
+
+    assert web_main._publish_approved() == 0
+    assert [p.row_index for p in wire["browsers"][0]["browser"].published_posts] == [2]
+    assert JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2) is not None
+
+
+def test_사진_만들기가_실패하면_발행하지_않고_알린_뒤_다음_글로(wire, monkeypatch):
+    def failing_fetch(key):
+        def fetch(prompt):
+            raise ImageFetchError("402", "payment required")
+        return fetch
+
+    monkeypatch.setattr(web_main, "pollinations_fetch", failing_fetch)
     post = _post(2, "OAuth 개념", photos_ready=False)
     wire["repo"] = InMemoryPostRepository([post])
 
     assert web_main._publish_approved() == 0
     assert wire["browsers"][0]["browser"].published_posts == []
-    assert post.is_auto_publish_approved()  # 승인은 남긴다 — 사진을 만들면 다음 실행 때 발행
-    message, level = wire["notifier"].sent[-1]
-    assert level == "WARNING" and NOT_PREPARED in message
+    assert post.status == PostStatus.PENDING  # 사진을 올리거나 '사진 없이 진행'하면 다음 실행 때
+    messages = [m for m, _ in wire["notifier"].sent]
+    assert any("AI 사진 준비 실패" in m and "402" in m for m in messages)
 
 
 def test_발행_중_사진이_실패하면_기록하고_네이버_봇으로_알린다(wire):
@@ -215,3 +232,413 @@ def test_publish_approved_명령은_조립_함수로_간다(monkeypatch):
     monkeypatch.setattr(web_main.sys, "argv", ["web", "publish-approved"])
 
     assert web_main.main() == 7
+
+
+def test_자동_실패_후_재실행_차단과_수동_성공_재개(wire):
+    next_post = _post(3, "다음 글")
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 글"), next_post])
+    wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
+    assert web_main._publish_approved() != 0
+    assert web_main._publish_approved() == 0
+    assert len(wire["browsers"]) == 1
+    assert next_post.status == PostStatus.PENDING
+    config = wire["config"]
+    profile = web_main.resolve_platform("naver", config)
+    manual = web_main._build_publisher(config, wire["repo"], profile)
+    wire["browser_kwargs"] = {"login_success": False}
+    manual(3)
+    assert "편집기 장애" in web_main.NAVER_PAUSE.reason()
+    wire["browser_kwargs"] = {}
+    manual(3)
+    assert next_post.status == PostStatus.PUBLISHED
+    assert web_main.NAVER_PAUSE.reason() is None
+
+
+def test_전날_실패_후_재시작한_예약_실행은_중지_알림만_한_통(wire, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    next_post = _post(3, "다음 원고")
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 원고"), next_post])
+    wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
+    assert web_main._publish_approved() == 1
+    path = web_main.NAVER_PAUSE.path
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["paused_at"] = (datetime.now().astimezone() - timedelta(days=1)).isoformat()
+    path.write_text(json.dumps(state), encoding="utf-8")
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", web_main.JsonPublishPause(path))
+    wire["notifier"].sent.clear()
+    assert web_main._publish_approved() == 0
+    assert next_post.status == PostStatus.PENDING
+    assert len(wire["browsers"]) == 1
+    assert web_main._publish_approved() == 0
+    [(message, level)] = wire["notifier"].sent
+    assert "자동 발행" in message and "재개" in message and level == "WARNING"
+
+
+@pytest.mark.parametrize("unknown", [True, False])
+def test_결과_불명과_플랫폼_한도는_중단을_기록하지_않는다(wire, monkeypatch, unknown):
+    from src.domain.exceptions import DailyPublishLimitError
+
+    def interrupted(self, post):
+        if unknown:
+            raise TimeoutError("응답 없음")
+        raise DailyPublishLimitError("오늘 한도")
+
+    monkeypatch.setattr(MockBrowserAdapter, "publish", interrupted)
+    post = _post(2, "첫 원고")
+    wire["repo"] = InMemoryPostRepository([post])
+    web_main._publish_approved()
+    assert post.is_publish_unconfirmed() if unknown else post.status == PostStatus.PENDING
+    assert web_main.NAVER_PAUSE.reason() is None
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"login_success": False}, {"publish_error": "하루 발행 한도 — 최대 15개까지입니다."},
+])
+def test_대기_유지_오류는_자동_발행을_중단하지_않는다(wire, kwargs):
+    post = _post(2, "첫 글")
+    wire["repo"] = InMemoryPostRepository([post])
+    wire["browser_kwargs"] = kwargs
+    web_main._publish_approved()
+    assert post.status == PostStatus.PENDING
+    assert web_main.NAVER_PAUSE.reason() is None
+
+
+def test_중단_파일_손상은_차단하고_재개해도_품질과_한도를_검사한다(wire):
+    web_main.NAVER_PAUSE.pause("편집기 오류")
+    backup = web_main.NAVER_PAUSE.path.read_bytes()
+    web_main.NAVER_PAUSE.path.write_text("{")
+    assert web_main._publish_approved() == 0
+    assert not wire["browsers"]
+    assert not web_main.NAVER_PAUSE.resume()
+    web_main.NAVER_PAUSE.path.write_bytes(backup)
+    assert web_main.NAVER_PAUSE.resume()
+    low = _post(2, "미달", score=50)
+    good = _post(3, "통과")
+    last = _post(4, "내일")
+    wire["repo"] = InMemoryPostRepository([low, good, last])
+    assert web_main._publish_approved() == 0
+    assert web_main._publish_approved() == 0
+    assert low.status == last.status == PostStatus.PENDING
+    assert good.status == PostStatus.PUBLISHED
+
+
+def test_보호_기록_교체_불가면_발행_전_차단하고_재시작해도_보호(wire, monkeypatch):
+    from pathlib import Path
+
+    path = web_main.NAVER_PAUSE.path
+    other = _post(3, "다음 원고")
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 원고"), other])
+    original = Path.replace
+
+    def fail(source, target):
+        if target == path:
+            raise PermissionError
+        return original(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail)
+        assert web_main._publish_approved() == 1
+    assert not wire["browsers"][0]["browser"].published_posts
+    assert wire["notifier"].sent[-1][1] == "ERROR"
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", web_main.JsonPublishPause(path))
+    assert web_main.NAVER_PAUSE.reason()
+    assert web_main._publish_approved() == 0
+    assert other.status == PostStatus.PENDING and len(wire["browsers"]) == 1
+
+
+def test_확정_실패_시트_저장_예외에도_경보와_보호_유지(wire, monkeypatch):
+    repo = wire["repo"] = InMemoryPostRepository([_post(2, "첫 원고")])
+    wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
+    save = repo.save
+
+    def broken(post):
+        if post.status == PostStatus.FAILED:
+            raise OSError("저장 오류")
+        save(post)
+
+    monkeypatch.setattr(repo, "save", broken)
+    assert web_main._publish_approved() == 1
+    assert "편집기 장애" in web_main.NAVER_PAUSE.reason()
+    assert [level for _, level in wire["notifier"].sent] == ["ERROR"]
+
+
+def test_실패_사유_교체_오류에도_최초_보호_기록이_남는다(wire, monkeypatch):
+    from pathlib import Path
+
+    path = web_main.NAVER_PAUSE.path
+    other = _post(3, "다음 원고")
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 원고"), other])
+    wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
+    original = Path.replace
+
+    def fail(source, target):
+        if target == path and path.exists():
+            raise PermissionError
+        return original(source, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    assert web_main._publish_approved() == 1
+    assert [level for _, level in wire["notifier"].sent] == ["ERROR"]
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", web_main.JsonPublishPause(path))
+    assert "2행" in web_main.NAVER_PAUSE.reason()
+    assert web_main._publish_approved() == 0
+    assert other.status == PostStatus.PENDING and len(wire["browsers"]) == 1
+
+
+def test_외부_성공_뒤_시트_저장_실패는_재시작해도_다음_글을_막는다(wire, monkeypatch):
+    from copy import deepcopy
+
+    next_post = _post(3, "다음 글")
+    repo = wire["repo"] = InMemoryPostRepository([_post(2, "첫 글"), next_post])
+    saved = []
+
+    def save(post):
+        if post.status == PostStatus.PUBLISHED:
+            raise OSError("저장 불가")
+        saved.append(deepcopy(post))
+
+    monkeypatch.setattr(repo, "save", save)
+    assert web_main._publish_approved() == 1
+    assert [level for _, level in wire["notifier"].sent] == ["ERROR"]
+    assert saved[-1].status == PostStatus.PUBLISHING
+    wire["repo"] = InMemoryPostRepository([saved[-1], next_post])
+    restarted = web_main.JsonPublishPause(web_main.NAVER_PAUSE.path)
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", restarted)
+    assert web_main._publish_approved() == 0
+    assert next_post.status == PostStatus.PENDING and len(wire["browsers"]) == 1
+    saved[-1].mark_published(URL)
+    assert web_main.NAVER_PAUSE.resume(verify=lambda item: item.confirmed_by(wire["repo"]))
+    assert web_main._publish_approved() == 0
+    assert next_post.status == PostStatus.PENDING
+
+
+def test_교체와_링크_모두_거부되면_매번_발행_없이_경보(wire, monkeypatch):
+    import os
+    from pathlib import Path
+
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 글")])
+
+    def denied(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "replace", denied)
+    monkeypatch.setattr(os, "link", denied)
+    for _ in range(2):
+        assert web_main._publish_approved() == 1
+    assert all(not item["browser"].published_posts for item in wire["browsers"])
+    assert [level for _, level in wire["notifier"].sent] == ["ERROR", "ERROR"]
+
+
+@pytest.mark.parametrize("status, expected", [(None, 1), (503, 1), (403, 2)])
+def test_실제_텔레그램_어댑터는_확정_거부만_재시도(wire, monkeypatch, status, expected):
+    import json
+    import urllib.request
+    from urllib.error import HTTPError
+
+    from src.interface.web.platform import naver_notifier
+
+    monkeypatch.setattr(web_main, "naver_notifier", naver_notifier)
+    wire["config"].naver_telegram_bot_token = "fake"
+    wire["config"].telegram_chat_id = "1"
+    pause = web_main.NAVER_PAUSE
+    pause.pause("장애")
+    state = json.loads(pause.path.read_text())
+    state["paused_at"] = "2024-01-01T11:00:00+09:00"
+    pause.path.write_text(json.dumps(state))
+    calls = []
+
+    def fail(req, timeout):
+        calls.append(1)
+        if status is None:
+            raise TimeoutError
+        raise HTTPError(req.full_url, status, "error", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    for _ in range(2):
+        assert web_main._publish_approved() == 0
+    assert len(calls) == expected
+
+
+@pytest.fixture(params=["auto", "manual"])
+def unsettled(wire, monkeypatch, request):
+    from copy import deepcopy
+
+    repo = wire["repo"] = InMemoryPostRepository([_post(2, "첫 글"), _post(3, "다음 글")])
+    saved = deepcopy(repo.find_all())
+
+    def save(post):
+        if post.status == PostStatus.PUBLISHED:
+            raise OSError("외부 성공 뒤 시트 기록 실패")
+        saved[0] = deepcopy(post)
+
+    monkeypatch.setattr(repo, "save", save)
+    if request.param == "auto":
+        assert web_main._publish_approved() == 1
+    else:
+        with pytest.raises(OSError):
+            _manual(wire, 2)
+    assert len(wire["browsers"][0]["browser"].published_posts) == 1
+    assert [level for _, level in wire["notifier"].sent] == ["ERROR"]
+    assert saved[0].status == PostStatus.PUBLISHING
+    wire["repo"] = InMemoryPostRepository(saved)
+    restarted = web_main.JsonPublishPause(web_main.NAVER_PAUSE.path)
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", restarted)
+    return saved
+
+
+def _resume_request(wire):
+    import re
+
+    from tests.unit.interface.test_web_app import Harness
+
+    h = Harness(repo=wire["repo"], pause=web_main.NAVER_PAUSE)
+    h.login()
+    html = h.client.get("/").get_data(as_text=True)
+    key = re.search(r'name="pause_id" value="([^"]+)"', html).group(1)
+    data = {"csrf_token": h.csrf("/"), "pause_id": key}
+    return lambda: h.client.post("/auto-publish/resume", data=data)
+
+
+def _manual(wire, row=3):
+    config = wire["config"]
+    profile = web_main.resolve_platform("naver", config)
+    return web_main._build_publisher(config, wire["repo"], profile)(row)
+
+
+def test_미정산_행은_관리자_재개_후에도_예약_발행_금지(wire, unsettled):
+    resume = _resume_request(wire)
+    resume()
+    assert web_main._publish_approved() == 0
+    assert unsettled[1].status == PostStatus.PENDING
+    assert web_main.NAVER_PAUSE.reason()
+    unsettled[0].mark_published(URL)
+    resume()
+    assert web_main.NAVER_PAUSE.reason() is None
+    assert web_main._publish_approved() == 0
+    assert unsettled[1].status == PostStatus.PENDING
+
+
+def test_미정산_행은_수동_신규_발행도_거부(wire, unsettled):
+    assert _manual(wire).outcome.value == "rejected"
+    assert web_main.NAVER_PAUSE.reason()
+    assert unsettled[1].status == PostStatus.PENDING
+    unsettled[0].mark_published(URL)
+    assert _manual(wire).outcome.value == "rejected"
+    assert unsettled[1].status == PostStatus.PENDING
+
+
+def test_다른_발행일과_조회_오류는_보호_유지(wire, unsettled, monkeypatch):
+    from datetime import timedelta
+
+    resume = _resume_request(wire)
+    unsettled[0].mark_published(URL)
+    unsettled[0].published_at -= timedelta(days=1)
+    resume()
+    assert web_main.NAVER_PAUSE.reason()
+    assert _manual(wire).outcome.value == "rejected"
+
+    def unavailable():
+        raise OSError("시트 조회 실패")
+
+    monkeypatch.setattr(wire["repo"], "find_all", unavailable)
+    resume()
+    assert _manual(wire).outcome.value == "rejected"
+    assert web_main.NAVER_PAUSE.reason()
+
+
+def test_동시_재개와_수동_요청은_미정산_보호_유지(wire, unsettled):
+    from concurrent.futures import ThreadPoolExecutor
+
+    resume = _resume_request(wire)
+    with ThreadPoolExecutor(2) as pool:
+        request = pool.submit(resume)
+        manual = pool.submit(_manual, wire)
+        request.result(timeout=5)
+        assert manual.result(timeout=5).outcome.value == "rejected"
+    assert web_main.NAVER_PAUSE.reason()
+    assert unsettled[1].status == PostStatus.PENDING
+
+
+def test_주소나_한도_집계가_다르면_재개_불가(wire, unsettled, monkeypatch):
+    resume = _resume_request(wire)
+    unsettled[0].mark_published(URL + "0")
+    resume()
+    assert web_main.NAVER_PAUSE.reason()
+    unsettled[0].published_url = URL
+    monkeypatch.setattr(wire["repo"], "count_published_today", lambda: 0)
+    resume()
+    assert web_main.NAVER_PAUSE.reason()
+    assert _manual(wire).outcome.value == "rejected"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("lookup_fails", [False, True])
+def test_호출_전_저장_오류는_원본_대기_확인_후_복구(wire, monkeypatch, manual, lookup_fails):
+    from copy import deepcopy
+
+    original = [_post(2, "첫 글"), _post(3, "다음 글")]
+    repo = wire["repo"] = InMemoryPostRepository(deepcopy(original))
+
+    def unavailable():
+        raise OSError("조회 불가")
+
+    def fail(post):
+        assert post.status == PostStatus.PUBLISHING
+        monkeypatch.setattr(repo, "find_all", unavailable if lookup_fails else lambda: original)
+        raise OSError("첫 저장 실패")
+
+    monkeypatch.setattr(repo, "save", fail)
+    if manual:
+        with pytest.raises(OSError):
+            _manual(wire, 2)
+    else:
+        assert web_main._publish_approved() == 1
+    assert not wire["browsers"][0]["browser"].published_posts
+    restarted = web_main.JsonPublishPause(web_main.NAVER_PAUSE.path)
+    monkeypatch.setattr(web_main, "NAVER_PAUSE", restarted)
+    wire["repo"] = InMemoryPostRepository(original)
+    if lookup_fails:
+        assert restarted.reason()
+        original[0].mark_publishing()
+        resume = _resume_request(wire)
+        resume()
+        assert restarted.reason()
+        assert _manual(wire).outcome.value == "rejected"
+        original[0].reset_to_pending()
+        resume()
+    assert restarted.reason() is None
+    assert web_main._publish_approved() == 0
+    assert original[0].status == PostStatus.PUBLISHED
+    assert _manual(wire).outcome.value == "rejected"
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_일반_수동_실패는_기존_중단을_바꾸지_않는다(wire, previous):
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 글")])
+    if previous:
+        web_main.NAVER_PAUSE.pause("기존 확정 실패")
+    state = web_main.NAVER_PAUSE.snapshot()
+    wire["browser_kwargs"] = {"publish_error": "수동 편집기 장애"}
+    assert _manual(wire, 2).outcome.value == "failed"
+    assert web_main.NAVER_PAUSE.snapshot() == state
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_강제종료는_원본_대기만으로_해제하지_않는다(wire, monkeypatch, manual):
+    repo = wire["repo"] = InMemoryPostRepository([_post(2, "첫 글")])
+
+    def interrupted(post):
+        raise SystemExit
+
+    monkeypatch.setattr(repo, "save", interrupted)
+    with pytest.raises(SystemExit):
+        if manual:
+            _manual(wire, 2)
+        else:
+            web_main._publish_approved()
+    wire["repo"] = InMemoryPostRepository([_post(2, "첫 글"), _post(3, "다음 글")])
+    _resume_request(wire)()
+    assert web_main.NAVER_PAUSE.reason()
+    assert _manual(wire).outcome.value == "rejected"

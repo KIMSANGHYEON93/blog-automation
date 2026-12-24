@@ -58,27 +58,19 @@ def failing():
     return PhotoWorld(failing={COVER: "402"}, upload=True)
 
 
-def test_미리_만들기_전에는_승인_발행_버튼_대신_안내와_만들기_버튼(ok):
+def test_미리_만들기_전에는_자동_발행_대상_아님_발행_버튼_대신_안내와_만들기_버튼(ok):
     page = ok.page()
     assert 'action="/posts/2/photos/prepare"' in page
     assert "AI 사진 미리 만들기 필요" in page
-    assert 'action="/posts/2/auto-approve"' not in page
+    assert "자동 발행 대상" not in page
     assert 'action="/posts/2/publish"' not in page
 
 
-def test_직접_보낸_자동_발행_승인도_거부한다(ok):
-    h = ok.h
-    resp = h.client.post("/posts/2/auto-approve", data={"csrf_token": h.csrf("/posts/2")},
-                         follow_redirects=True)
-    assert "AI 사진 미리 만들기 필요" in resp.get_data(as_text=True)
-    assert h.repo.find_all()[0].auto_publish_approval == ""
-
-
-def test_모두_만들면_승인_발행_버튼이_돌아온다(ok):
+def test_모두_만들면_자동_발행_대상과_발행_버튼이_돌아온다(ok):
     job = ok.prepare()
     assert job.result.outcome.value == "prepared"
     page = ok.page()
-    assert 'action="/posts/2/auto-approve"' in page and 'action="/posts/2/publish"' in page
+    assert "자동 발행 대상" in page and 'action="/posts/2/publish"' in page
     assert "AI 사진 준비됨" in page
     assert "AI 사진 다시 만들기" in page and "빠진 사진 다시 시도" not in page
     assert "<script" not in page  # 빠진 자리가 없으면 스크립트도 싣지 않는다
@@ -92,7 +84,7 @@ def test_실패하면_프롬프트와_복사_버튼_목록_표시와_텔레그�
     assert 'data-copy="prompt-1"' in page and 'id="prompt-1"' in page and "readonly" in page
     assert '<script src="/static/copy.js" defer></script>' in page
     assert "빠진 사진 다시 시도" in page  # qa ④
-    assert 'action="/posts/2/auto-approve"' not in page
+    assert "자동 발행 대상" not in page
     assert "사진 1장 빠짐" in failing.page("/")
     assert len(failing.notifier.sent) == 1
 
@@ -103,7 +95,7 @@ def test_사진_없이_진행하면_표시가_풀린다(failing):
     resp = h.client.post("/posts/2/photos/skip", data={"csrf_token": h.csrf("/posts/2")},
                          follow_redirects=True)
     assert "사진 없이 진행합니다" in resp.get_data(as_text=True)
-    assert 'action="/posts/2/auto-approve"' in failing.page()
+    assert "자동 발행 대상" in failing.page()
     assert "사진 1장 빠짐" not in failing.page("/")
 
 

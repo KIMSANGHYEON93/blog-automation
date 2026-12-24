@@ -11,9 +11,9 @@ from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
 from src.infrastructure.persistence.in_memory_repo import InMemoryPostRepository
 from src.interface.web.photos import PhotoDesk
 from tests.unit.application.test_prepare_ai_photos import (
-    FakePhotos,
     MemoryChecks,
     RecordingNotifier,
+    UploadPhotos,
 )
 from tests.unit.interface.test_web_app import NOON, Harness, _post
 
@@ -22,7 +22,7 @@ COVER = "OpenTelemetry 구축 cover"  # 2행 본문은 소제목이 없어 대�
 
 class PhotoWorld:
     def __init__(self, failing=None, upload=False):
-        self.photos = FakePhotos(failing)
+        self.photos = UploadPhotos(failing)
         self.checks = MemoryChecks()
         self.notifier = RecordingNotifier()
         repo = InMemoryPostRepository([_post(2, "OpenTelemetry 구축")])
@@ -107,6 +107,44 @@ def test_사진을_올리면_표시가_풀린다(failing):
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "빠진 AI 사진 표시를 해제했습니다" in resp.get_data(as_text=True)
     assert "사진 1장 빠짐" not in failing.page("/")
+
+
+def _fill(world, number=1, data=b"jpeg"):
+    h = world.h
+    return h.client.post(f"/posts/2/photos/gap/{number}", data={
+        "csrf_token": h.csrf("/posts/2"), "photo": (io.BytesIO(data), "a.png"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+
+
+def test_빈_자리마다_올리기_버튼이_보인다(failing):
+    failing.prepare()
+    page = failing.page()
+    assert 'action="/posts/2/photos/gap/1"' in page
+    assert 'enctype="multipart/form-data"' in page
+
+
+def test_빈_자리에_올리면_그_자리에_넣고_표시가_풀린다(failing):
+    failing.prepare()
+    text = _fill(failing).get_data(as_text=True)
+    assert "자리에 사진을 넣었습니다" in text
+    assert failing.photos.uploaded == {COVER: b"jpeg"}
+    assert "사진 1장 빠짐" not in failing.page("/")
+
+
+def test_빈_자리에_이미지가_아니면_거부(failing):
+    failing.prepare()
+    text = _fill(failing, data=b"bad").get_data(as_text=True)
+    assert "사진 파일(JPEG·PNG)만" in text
+    assert "사진 1장 빠짐" in failing.page("/")
+
+
+def test_빈_자리_올리기도_CSRF를_검사한다(failing):
+    failing.prepare()
+    resp = failing.h.client.post("/posts/2/photos/gap/1", data={
+        "photo": (io.BytesIO(b"jpeg"), "a.png"),
+    }, content_type="multipart/form-data")
+    assert resp.status_code == 400
+    assert failing.photos.uploaded == {}
 
 
 def test_CSRF_없는_요청은_거부(failing):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from src.application.services.photo_gate import PhotoGate
@@ -29,6 +30,15 @@ from src.domain.services.photo_check_policy import (
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class GapFillResult:
+    """빈 자리 사진 올리기 결과. remaining은 남은 빈 자리 수."""
+
+    ok: bool
+    message: str
+    remaining: int = 0
 
 
 class PrepareAiPhotosUseCase:
@@ -101,6 +111,30 @@ class PrepareAiPhotosUseCase:
         self._checks.save(row_index, check.resolve(how))
         logger.info(f"AI 사진 빠짐 해제: row={row_index} ({how})")
         return True
+
+    def fill_gap(self, row_index: int, number: int, data: bytes) -> GapFillResult:
+        """빈 자리(1부터, 화면의 남은 빈 자리 순서)에 사람이 만든 사진을 넣는다.
+
+        사진은 그 자리 프롬프트로 보관해 발행 때 AI 사진 대신 그 소제목 아래에 붙는다.
+        본문은 바꾸지 않는다 — 재검증(검수 승인)이 다시 걸리지 않게.
+        """
+        post = self._find(row_index)
+        current = current_check(self._gate.slots(post), self._checks.get(row_index)) \
+            if post is not None else None
+        gaps = current.open_gaps if current is not None else ()
+        if not 1 <= number <= len(gaps):
+            return GapFillResult(False, "사진을 넣을 빈 자리가 없습니다 — 화면을 새로 고쳐 주세요")
+        gap = gaps[number - 1]
+        if not self._photos.accept_upload(gap.prompt, data):
+            return GapFillResult(False, "사진 파일(JPEG·PNG)만 올릴 수 있습니다",
+                                 len(gaps))
+        filled = current.fill(gap.prompt)  # type: ignore[union-attr]
+        if not self._save(row_index, filled):
+            return GapFillResult(False, "사진은 저장했지만 점검 기록을 저장하지 못했습니다 — "
+                                 "다시 올려 주세요", len(gaps))
+        where = gap.heading or "대표 사진"
+        logger.info(f"빈 자리 사진 올림: row={row_index} [{where}] 남은 {len(filled.open_gaps)}")
+        return GapFillResult(True, f"'{where}' 자리에 사진을 넣었습니다", len(filled.open_gaps))
 
     def record_publish_failures(
         self, row_index: int, failures: Sequence[tuple[str, str]],

@@ -255,3 +255,27 @@ class TestConcurrentWrites:
         cache.store("p", b"jpeg")
         assert cache.load("p") == b"jpeg"
         assert [f.name for f in tmp_path.iterdir() if f.suffix != ".tmp"] == [cache.path("p").name]
+
+
+class TestAcceptUpload:
+    """빈 자리에 올린 사진 — 그 자리 프롬프트로 보관해 발행이 AI 사진 대신 쓴다."""
+
+    def _photos(self, tmp_path):
+        def no_fetch(prompt):
+            raise AssertionError("올린 사진은 받지 않는다")
+        cache = PhotoCache(tmp_path)
+        return NaverAiPhotos(no_fetch, cache), cache
+
+    def test_올린_사진을_JPEG로_보관하고_미리_만들기가_다시_받지_않는다(self, tmp_path):
+        photos, cache = self._photos(tmp_path)
+        png = io.BytesIO()
+        Image.new("RGB", (16, 9), "blue").save(png, "PNG")
+        assert photos.accept_upload("p1", png.getvalue())
+        stored = cache.load("p1")
+        assert stored is not None and Image.open(io.BytesIO(stored)).format == "JPEG"
+        assert photos.prepare(PhotoSlot("설치", "p1")) == ""
+
+    def test_이미지가_아니면_보관하지_않는다(self, tmp_path):
+        photos, cache = self._photos(tmp_path)
+        assert not photos.accept_upload("p1", b"not an image")
+        assert cache.load("p1") is None

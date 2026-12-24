@@ -12,7 +12,7 @@ from src.domain.ports.ai_photo_port import AiPhotoPort
 from src.domain.value_objects.photo_check import PhotoSlot
 from src.infrastructure.browser.naver.adapter import MAX_IMAGES
 from src.infrastructure.browser.naver.content import layout_blocks
-from src.infrastructure.browser.naver.images import image_prompt
+from src.infrastructure.browser.naver.images import image_prompt, normalize_upload
 from src.infrastructure.browser.naver.photo_cache import PhotoCache
 from src.infrastructure.image.pollinations_adapter import ImageFetchError
 
@@ -52,3 +52,10 @@ class NaverAiPhotos(AiPhotoPort):
             return e.code
         self._cache.store(slot.prompt, data)
         return ""
+
+    def accept_upload(self, prompt: str, data: bytes) -> bool:
+        jpeg = normalize_upload(data)
+        if jpeg is None:
+            return False
+        self._cache.store(prompt, jpeg)  # 발행은 이 프롬프트 자리에서 보관한 사진을 먼저 쓴다
+        return True

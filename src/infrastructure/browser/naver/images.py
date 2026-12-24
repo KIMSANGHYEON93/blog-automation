@@ -168,6 +168,22 @@ def save_photo(data: bytes, directory: str | Path) -> str | None:
     폰 사진은 EXIF에 위치(GPS)가 있을 수 있어 빼고 저장한다. 회전 정보도 함께 사라지므로
     먼저 픽셀에 반영한다(안 하면 아이폰 사진이 옆으로 누운 채 올라간다).
     """
+    jpeg = normalize_upload(data)
+    if jpeg is None:
+        return None
+    folder = Path(directory)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.jpg"  # 서버가 정한 이름 — 사용자 입력은 경로에 쓰지 않는다
+    (folder / name).write_bytes(jpeg)
+    return name
+
+
+def normalize_upload(data: bytes) -> bytes | None:
+    """사람이 올린 사진(JPEG·PNG)을 EXIF 없는 바로 선 JPEG로. 이미지가 아니거나 너무 크면 None.
+
+    폰 사진은 EXIF에 위치(GPS)가 있을 수 있어 뺀다. 회전 정보도 함께 사라지므로 먼저 픽셀에
+    반영한다(안 하면 아이폰 사진이 옆으로 누운 채 올라간다).
+    """
     try:
         image = Image.open(io.BytesIO(data), formats=UPLOAD_FORMATS)
         if image.width * image.height > MAX_PHOTO_PIXELS:
@@ -175,11 +191,9 @@ def save_photo(data: bytes, directory: str | Path) -> str | None:
         upright = ImageOps.exif_transpose(image).convert("RGB")
     except Exception:
         return None
-    folder = Path(directory)
-    folder.mkdir(parents=True, exist_ok=True)
-    name = f"{uuid.uuid4().hex}.jpg"  # 서버가 정한 이름 — 사용자 입력은 경로에 쓰지 않는다
-    upright.save(folder / name, "JPEG", quality=90)
-    return name
+    out = io.BytesIO()
+    upright.save(out, "JPEG", quality=90)
+    return out.getvalue()
 
 
 def pollinations_fetch(api_key: str) -> Callable[[str], bytes]:

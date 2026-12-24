@@ -23,16 +23,8 @@ services:
       # 값은 같은 폴더의 .env에서 docker compose가 치환한다. 없으면 빈 값.
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       SERPAPI_KEY: ${SERPAPI_KEY:-}
-      SHEET_ID: ${SHEET_ID:-}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
-      # workflow_keyword_research.json (Google Ads)
-      GOOGLE_ADS_DEVELOPER_TOKEN: ${GOOGLE_ADS_DEVELOPER_TOKEN:-}
-      GOOGLE_ADS_CUSTOMER_ID: ${GOOGLE_ADS_CUSTOMER_ID:-}
-      GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${GOOGLE_ADS_LOGIN_CUSTOMER_ID:-}
-      GOOGLE_ADS_ACCESS_TOKEN: ${GOOGLE_ADS_ACCESS_TOKEN:-}
-      GOOGLE_SERVICE_ACCOUNT_EMAIL: ${GOOGLE_SERVICE_ACCOUNT_EMAIL:-}
-      GOOGLE_PRIVATE_KEY: ${GOOGLE_PRIVATE_KEY:-}
     volumes:
       - n8n_data:/home/node/.n8n
 

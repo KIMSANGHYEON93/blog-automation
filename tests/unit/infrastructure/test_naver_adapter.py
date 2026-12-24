@@ -207,7 +207,7 @@ class _EditorSb:
 def _paste_with(monkeypatch, sb):
     monkeypatch.setattr(editor.time, "sleep", lambda s: None)
     monkeypatch.setattr(editor, "_dispatch_paste_in_input_buffer", lambda s, h, p: sb.paste())
-    editor.paste_body(sb, "<p>본문</p>", "본문")
+    editor.paste_html(sb, "<p>본문</p>", "본문")
 
 
 def test_표_없는_본문은_컴포넌트가_늘지_않아도_글자가_늘면_성공(monkeypatch):

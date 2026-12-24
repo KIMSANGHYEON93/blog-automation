@@ -8,14 +8,9 @@ class TestPublishingQuota:
         q = PublishingQuota(daily_limit=15, published_today=10)
         assert q.remaining == 5
 
-    def test_exhausted_when_at_limit(self):
+    def test_remaining_zero_at_limit(self):
         q = PublishingQuota(daily_limit=15, published_today=15)
-        assert q.is_exhausted is True
         assert q.remaining == 0
-
-    def test_not_exhausted_when_below_limit(self):
-        q = PublishingQuota(daily_limit=15, published_today=5)
-        assert q.is_exhausted is False
 
     def test_can_publish_within_quota(self):
         q = PublishingQuota(daily_limit=15, published_today=13)

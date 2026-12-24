@@ -34,7 +34,7 @@ def _use_case(repo, browser, daily_limit=15, max_posts=5):
     return PublishPostsUseCase(
         repo=repo, browser=browser,
         enricher=InternalLinkEnricher(InternalLinkService()),
-        policy=PublishPolicy(max_posts=max_posts),
+        policy=PublishPolicy(),
         quota=QuotaManager(daily_limit=daily_limit),
         max_posts=max_posts,
     )

@@ -5,7 +5,6 @@ from src.infrastructure.browser.naver.content import (
     normalize_tags,
     parse_blog_id,
     parse_log_no,
-    post_url,
 )
 
 
@@ -78,10 +77,6 @@ class TestParseBlogId:
 
     def test_login_page_is_not_a_blog(self):
         assert parse_blog_id("https://nid.naver.com/nidlogin.login") == ""
-
-
-def test_post_url():
-    assert post_url("myblog", "123") == "https://blog.naver.com/myblog/123"
 
 
 class TestSplitSections:

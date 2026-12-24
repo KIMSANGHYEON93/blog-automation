@@ -115,7 +115,7 @@ DDD 4-Layer + Hexagonal. 의존 방향: `Interface → Application → Domain �
 
 ### 구성 요소 위치
 
-- **Ports** (`src/domain/ports/`): `PostRepository`, `BrowserPort`, SEO/Sitemap/Keyword/Notification/ImageGeneration/ThumbnailUpload/CategorySync/SiteProfile 포트
+- **Ports** (`src/domain/ports/`): `PostRepository`, `BrowserPort`, SEO/Sitemap/Keyword/Notification/ImageGeneration/CategorySync/SiteProfile 포트
 - **Adapters** (`src/infrastructure/`): `persistence/`(Google Sheets, InMemory, JSON site profile), `browser/`(Selenium/Tistory), `seo/`(PageSpeed CWV, GSC 색인, Indexing API, sitemap), `image/`(Pollinations 기본, `OPENAI_API_KEY` 있으면 DALL-E), `notification/`(Slack/Telegram/Null)
 - **Test doubles**: `InMemoryPostRepository`(`persistence/in_memory_repo.py`), `MockBrowserAdapter`(`browser/mock_browser.py`)
 - **Use Cases** (`src/application/use_cases/`): CLI 모드와 거의 1:1 대응. 생성자 DI로 Port만 받음
@@ -123,7 +123,7 @@ DDD 4-Layer + Hexagonal. 의존 방향: `Interface → Application → Domain �
 
 ### Tistory 발행 (`src/infrastructure/browser/`)
 
-`SeleniumBrowserAdapter`(BrowserPort) → `tistory_editor`(오케스트레이터)가 여러 모듈을 조합: `kakao_auth`(로그인, 세션은 `.browser_data/` 유지), `api_publisher`(발행 + 재시도), `content_injector`/`form_filler`/`js_injector`(에디터 조작), `markdown_converter` + `html_transformer`(Markdown→HTML, lazy loading, FAQ JSON-LD), `publish_verifier`(URL/entry_id 추출), `dom_selectors`(셀렉터 fallback 체인).
+`SeleniumBrowserAdapter`(BrowserPort) → `tistory_editor`(오케스트레이터)가 여러 모듈을 조합: `kakao_auth`(로그인, 세션은 `.browser_data/` 유지), `api_publisher`(발행 + 재시도), `content_injector`/`form_filler`(에디터 조작), `markdown_converter` + `html_transformer`(Markdown→HTML, lazy loading, FAQ JSON-LD), `publish_verifier`(URL/entry_id 추출), `dom_selectors`(셀렉터 fallback 체인).
 
 ### Post 상태 머신 (`src/domain/entities/post.py`)
 

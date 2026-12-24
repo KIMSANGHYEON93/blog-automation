@@ -16,20 +16,8 @@ class InvalidStatusTransitionError(DomainError):
         )
 
 
-class PostNotPublishableError(DomainError):
-    """Raised when attempting to publish a post that is not in publishable state."""
-
-
-class ContentMissingError(DomainError):
-    """Raised when post content is required but missing."""
-
-
 class DailyPublishLimitError(DomainError):
     """Raised when the blog platform's daily publish limit is reached."""
-
-
-class PostNotRevisableError(DomainError):
-    """수정 불가 상태에서 수정 시도 시 발생."""
 
 
 class LoginFailedError(DomainError):

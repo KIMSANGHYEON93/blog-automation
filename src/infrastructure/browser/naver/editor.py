@@ -191,11 +191,6 @@ def fill_title(sb, title: str) -> None:
         raise NaverEditorError(f"제목 입력이 반영되지 않음 (현재: {str(typed)[:40]!r})")
 
 
-def paste_body(sb, html: str, plain_text: str) -> None:
-    focus_body(sb)
-    paste_html(sb, html, plain_text)
-
-
 def focus_body(sb) -> None:
     """본문 입력란에 커서를 둔다. 이후 붙여넣기는 커서 뒤에 이어진다(다시 클릭하면 위치가 바뀜)."""
     target = _first_visible(sb, sel.BODY)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from bs4 import BeautifulSoup
 
-from src.infrastructure.seo.html_optimizer import optimize_html, validate_responsive
+from src.infrastructure.seo.html_optimizer import optimize_html
 
 
 class TestOptimizeHtml:
@@ -268,24 +268,3 @@ class TestResourceHints:
         html = '<p>요약</p><p><img src="https://kroki.io/a.svg"></p>'
         once = optimize_html(html)
         assert optimize_html(once) == once
-
-
-class TestValidateResponsive:
-    def test_validate_responsive_문제_감지(self):
-        """고정 width px → 경고 반환."""
-        html = '<html><body><div style="width: 500px">content</div></body></html>'
-        issues = validate_responsive(html)
-        assert any("고정 width px" in issue for issue in issues)
-        assert any("viewport" in issue for issue in issues)
-
-    def test_validate_responsive_정상(self):
-        """문제 없는 HTML → 빈 리스트."""
-        html = (
-            "<html><head>"
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "</head><body>"
-            '<img src="test.jpg" loading="lazy">'
-            "</body></html>"
-        )
-        issues = validate_responsive(html)
-        assert issues == []

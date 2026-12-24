@@ -16,11 +16,6 @@ class PublishingQuota:
         """남은 발행 가능 건수."""
         return max(0, self.daily_limit - self.published_today)
 
-    @property
-    def is_exhausted(self) -> bool:
-        """쿼터 소진 여부."""
-        return self.remaining <= 0
-
     def can_publish(self, count: int = 1) -> bool:
         """지정 건수 발행 가능 여부."""
         return self.remaining >= count

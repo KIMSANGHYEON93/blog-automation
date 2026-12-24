@@ -1,10 +1,8 @@
 """Domain exceptions tests."""
 
 from src.domain.exceptions import (
-    ContentMissingError,
     DomainError,
     InvalidStatusTransitionError,
-    PostNotPublishableError,
 )
 from src.domain.value_objects.post_status import PostStatus
 
@@ -20,10 +18,3 @@ class TestDomainExceptions:
         assert err.current_status == PostStatus.PUBLISHED
         assert err.target_status == PostStatus.PUBLISHING
 
-    def test_post_not_publishable(self):
-        err = PostNotPublishableError("이유")
-        assert isinstance(err, DomainError)
-
-    def test_content_missing(self):
-        err = ContentMissingError("본문 없음")
-        assert isinstance(err, DomainError)

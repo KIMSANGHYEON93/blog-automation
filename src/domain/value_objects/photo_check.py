@@ -42,10 +42,6 @@ class PhotoCheck:
     def open_gaps(self) -> tuple[PhotoGap, ...]:
         return () if self.resolved else self.gaps
 
-    @property
-    def error_codes(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(gap.error_code for gap in self.gaps))
-
     def fill(self, prompt: str) -> PhotoCheck:
         """사람이 그 자리에 사진을 올렸다 — 빠진 자리에서 뺀다. 모두 채우면 발행을 막지 않는다."""
         kept = tuple(gap for gap in self.gaps if gap.prompt != prompt)

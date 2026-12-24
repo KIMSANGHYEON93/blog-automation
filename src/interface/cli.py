@@ -812,7 +812,7 @@ def _main_inner() -> None:
     # Step 2: 발행
     link_service = InternalLinkService()
     enricher = InternalLinkEnricher(link_service)
-    policy = PublishPolicy(max_posts=config.max_posts)
+    policy = PublishPolicy()
     quota = QuotaManager()
 
     stats = PublishPostsUseCase(

@@ -21,9 +21,8 @@
 | `SERPAPI_KEY` | SerpAPI Search / Naver Search (SerpAPI) |
 | `FIRECRAWL_API_KEY` | Fetch Official Docs (없으면 직접 GET) |
 | `UNSPLASH_ACCESS_KEY` | Inject Images (티스토리) |
-| `SHEET_ID` | workflow_keyword_research.json, 옛 workflow.json |
-| `GOOGLE_ADS_DEVELOPER_TOKEN`·`GOOGLE_ADS_CUSTOMER_ID`·`GOOGLE_ADS_LOGIN_CUSTOMER_ID` | workflow_keyword_research.json |
-| `GOOGLE_SERVICE_ACCOUNT_EMAIL`·`GOOGLE_PRIVATE_KEY`·`GOOGLE_ADS_ACCESS_TOKEN` | get_access_token.js (키워드 리서치) |
+
+`SHEET_ID`·`GOOGLE_ADS_*`·`GOOGLE_SERVICE_ACCOUNT_EMAIL`·`GOOGLE_PRIVATE_KEY`는 배포되지 않은 키워드 리서치 워크플로와 옛 `workflow.json` 뼈대만 쓰던 키라, 그 파일들을 지우면서 `docker-compose.yml`에서도 뺐다(2026-12-24).
 
 다시 확인하는 명령: `grep -rhoE '\$env\.[A-Z_0-9]+' n8n/*.json n8n/code_nodes/ | sort -u`.
 새 `$env` 키를 워크플로에 넣으면 `docker-compose.yml` `environment`에도 추가해야 한다(빠지면 빈 값).
@@ -31,7 +30,7 @@ Gemini 키·구글 서비스 계정은 n8n Credential(DB)에 있어 이 변경�
 
 ## 적용 순서
 
-자동 실행 시각(티스토리 n8n 01:00, Pipeline B 08:30~14:30)을 피한다.
+자동 실행 시각(티스토리 n8n 01:00, Pipeline B 08:30~14:00)을 피한다.
 
 1. 백업
    ```bash

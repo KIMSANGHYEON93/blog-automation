@@ -88,7 +88,6 @@ make test-n8n
 python -m src.interface.cli                   # 기본 발행 (고스트 복구 → 발행 → CWV)
 python -m src.interface.cli --revise          # 수정대기 글 업데이트
 python -m src.interface.cli --check-index     # Google 색인 상태 점검
-python -m src.interface.cli --submit-index    # Indexing API 요청 (기본 꺼짐: INDEXING_API_ENABLED)
 python -m src.interface.cli --generate-sitemap # sitemap.xml 생성
 python -m src.interface.cli --status          # 블로그 현황 대시보드
 python -m src.interface.cli --discover-keywords # GSC 키워드 발굴
@@ -125,7 +124,6 @@ make quality        # 전체 품질 게이트
 | [마스터 플랜](masterplan_v2.3.md) | Phase 1~7 전체 설계 |
 | [SEO 설정 가이드](SEO_SETUP_GUIDE.md) | GSC, 네이버 서치어드바이저 등록 |
 | [AdSense 페이지 가이드](ADSENSE_PAGES_GUIDE.md) | 필수 페이지 자동 발행 |
-| [성과 대시보드](DASHBOARD.md) | 발행 현황, KPI |
 | [프로젝트 리뷰](PROJECT_REVIEW.md) | 현재 브랜치의 프로젝트 요약 |
 | [개발 프로세스](process.md) | 현재 브랜치의 개발 이력 |
 | [CLAUDE.md](CLAUDE.md) | Claude Code 에이전트 설정 |

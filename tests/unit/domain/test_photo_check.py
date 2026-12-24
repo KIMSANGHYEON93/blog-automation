@@ -41,10 +41,6 @@ class TestPhotoCheck:
     def test_빠진_자리_없으면_해제할_것도_없다(self):
         assert _check().resolve("사진 올림").resolved == ""
 
-    def test_오류_코드_목록은_중복_없이_순서대로(self):
-        gaps = [GAP, PhotoGap("요금", "p2", "402"), PhotoGap("정리", "p3", "연결 실패")]
-        assert _check(gaps).error_codes == ("402", "연결 실패")
-
 
 class TestPhotoBlockers:
     def test_AI_사진_자리가_없으면_막지_않는다(self):

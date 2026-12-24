@@ -30,7 +30,7 @@ def make_use_case(repo, browser, max_posts=5):
     """Factory for PublishPostsUseCase with fully-injected dependencies."""
     link_service = InternalLinkService()
     enricher = InternalLinkEnricher(link_service)
-    policy = PublishPolicy(max_posts=max_posts)
+    policy = PublishPolicy()
     quota = QuotaManager()
     return PublishPostsUseCase(
         repo=repo, browser=browser,

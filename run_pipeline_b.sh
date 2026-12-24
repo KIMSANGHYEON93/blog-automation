@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pipeline B — 티스토리 블로그 자동화 워커
 # 인자 없으면 기본 발행, 인자 있으면 해당 서브커맨드 실행
-# 사용법: ./run_pipeline_b.sh [--revise|--check-index|--submit-index|...]
+# 사용법: ./run_pipeline_b.sh [--revise|--check-index|...]
 
 set -euo pipefail
 

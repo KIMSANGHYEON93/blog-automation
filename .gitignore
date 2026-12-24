@@ -33,3 +33,6 @@ skills-lock.json
 # 로컬 백업(n8n 자격증명 포함) — scripts/backup.py, docs/BACKUP.md
 backups/
 .naver_publish_pause.json*
+
+# --generate-sitemap 출력(SITEMAP_OUTPUT 기본값) — 생성물이라 추적하지 않음
+sitemap.xml

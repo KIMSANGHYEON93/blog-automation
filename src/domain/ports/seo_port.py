@@ -43,19 +43,3 @@ class IndexingPort(ABC):
 class CwvPort(ABC):
     @abstractmethod
     def check(self, url: str) -> CwvResult: ...
-
-
-@dataclass(frozen=True)
-class IndexingSubmitResult:
-    """색인 제출 결과. success는 API가 요청을 받았다는 뜻일 뿐 색인 완료가 아니다."""
-
-    url: str
-    success: bool = False
-    error: str = ""
-
-
-class IndexingSubmitPort(ABC):
-    @abstractmethod
-    def submit(self, url: str) -> IndexingSubmitResult:
-        """Google Indexing API로 URL 크롤링 요청."""
-        ...

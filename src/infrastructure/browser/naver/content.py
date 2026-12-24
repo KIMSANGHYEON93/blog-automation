@@ -147,6 +147,3 @@ def parse_blog_id(url: str) -> str:
     first = parsed.path.strip("/").split("/")[0]
     return "" if "." in first else first
 
-
-def post_url(blog_id: str, log_no: str) -> str:
-    return f"{BLOG_HOST}/{blog_id}/{log_no}"

@@ -497,6 +497,14 @@ class TestDocCapture:
         assert 'action="/posts/2/regenerate"' in html
         assert "올린 사진·캡처 표시도 사라집니다" in html
 
+    def test_다시_생성_경고는_본문_내용과_상관없이_보인다(self):
+        h, _ = self._harness()
+        post = next(p for p in h.repo.find_all() if p.row_index == 2)
+        post.content = PostContent(title="t", body_markdown="본문\n\n[[직접 해 보니]]")
+        html = h.client.get("/posts/2").get_data(as_text=True)
+        assert "본문 전체가 새 초안으로 바뀝니다" in html
+        assert "직접 쓴 경험" not in html
+
     def test_참고자료_주소를_화면에_보여준다(self):
         h, _ = self._harness('["https://a.com/doc"]')
         html = h.client.get("/posts/2").get_data(as_text=True)
@@ -897,6 +905,7 @@ def test_미리보기와_시험이_없는_앱에는_버튼도_없다(h):
 @pytest.mark.parametrize(("now", "expected"), [
     (datetime(2026, 9, 28, 8, 45), "09:00"),   # 이미 시작한 08:30은 락이 거부
     (datetime(2026, 9, 28, 13, 50), "14:00"),
+    (datetime(2026, 9, 28, 14, 20), None),     # 14:30 submit-index 제거 — 오후 발행을 막지 않는다
     (datetime(2026, 9, 28, 23, 50), "00:00"),  # 자정을 넘는 실행
     (datetime(2026, 9, 28, 12, 0), None),
     (datetime(2026, 9, 28, 9, 0, 30), None),   # 이미 시작한 실행은 락이 막는다

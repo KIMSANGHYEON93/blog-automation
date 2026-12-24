@@ -110,7 +110,3 @@ class BrainTerm:
         if self.source.strip():
             score += 3.0
         return score
-
-    def all_names(self) -> tuple[str, ...]:
-        """용어 + 별칭. 기존 글과의 중복 판정에 쓴다."""
-        return (self.name, *self.aliases)

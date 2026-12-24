@@ -49,8 +49,3 @@ class CwvMeasurement:
         if self.cls_score <= 0.25:
             return "needs_improvement"
         return "poor"
-
-    @property
-    def needs_optimization(self) -> bool:
-        """LCP 또는 CLS가 poor인 경우 최적화 필요."""
-        return self.lcp_grade == "poor" or self.cls_grade == "poor"

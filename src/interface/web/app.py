@@ -56,7 +56,7 @@ JOB_REFRESH_SECONDS = 3
 # .pipeline_b.lock을 잡는 launchd 실행 시각(run_pipeline_b.sh). 그 직전에 수동 발행이 락을 쥐고
 # 있으면 자동 실행이 [SKIP]으로 조용히 건너뛰어진다. launchd 시각을 바꾸면 여기도 바꿀 것
 AUTOMATION_TIMES = (time(0, 0), time(7, 30), time(8, 30), time(9, 0), time(10, 0), time(11, 0),
-                    time(14, 0), time(14, 30))
+                    time(14, 0))
 # 07:30 = 네이버 세션 아침 점검, 11:00 = 네이버 자동 발행(#28, 승인 없음) — 둘 다 같은 락을 잡는다
 MAX_CAPTURE_URL = 500
 AUTOMATION_GUARD = timedelta(minutes=20)  # 네이버 발행(사진 5장) 소요 시간보다 넉넉하게

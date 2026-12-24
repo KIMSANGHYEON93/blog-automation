@@ -29,14 +29,6 @@ class TestCwvMeasurement:
         m = CwvMeasurement(lcp_seconds=2.0, cls_score=0.4, performance_score=40, passed=False)
         assert m.cls_grade == "poor"
 
-    def test_needs_optimization_when_poor(self):
-        m = CwvMeasurement(lcp_seconds=5.0, cls_score=0.05, performance_score=40, passed=False)
-        assert m.needs_optimization is True
-
-    def test_no_optimization_when_good(self):
-        m = CwvMeasurement(lcp_seconds=2.0, cls_score=0.05, performance_score=90, passed=True)
-        assert m.needs_optimization is False
-
     def test_boundary_lcp_2_5(self):
         m = CwvMeasurement(lcp_seconds=2.5, cls_score=0.0, performance_score=90, passed=True)
         assert m.lcp_grade == "good"

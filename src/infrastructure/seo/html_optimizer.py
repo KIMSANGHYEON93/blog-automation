@@ -4,7 +4,6 @@ BeautifulSoup을 활용한 순수 함수 — 외부 상태 없음.
 """
 from __future__ import annotations
 
-import re
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup, Comment, Tag
@@ -182,35 +181,3 @@ def _ensure_viewport(soup: BeautifulSoup) -> None:
         },
     )
     head.insert(0, meta)
-
-
-def validate_responsive(html: str) -> list[str]:
-    """반응형 관련 문제점 목록 반환 (빈 리스트 = 정상).
-
-    검증 항목:
-    - viewport 메타 태그 존재 여부
-    - <img> 태그에 loading="lazy" 존재 여부
-    - 고정 width px 사용 여부 (인라인 스타일)
-    """
-    issues: list[str] = []
-    soup = BeautifulSoup(html, "html.parser")
-
-    # 1. viewport 메타 태그 검증
-    if not soup.find("meta", attrs={"name": "viewport"}):
-        issues.append("viewport 메타 태그가 없습니다")
-
-    # 2. img lazy loading 검증 (첫 번째 이미지는 LCP candidate이므로 제외)
-    all_imgs = soup.find_all("img")
-    for idx, img in enumerate(all_imgs):
-        if idx == 0:
-            continue  # LCP candidate — lazy loading 불필요
-        if img.get("loading") != "lazy":
-            issues.append(f"img 태그에 loading='lazy'가 없습니다: {img.get('src', '?')}")
-
-    # 3. 고정 width px 인라인 스타일 검증
-    fixed_width_pattern = re.compile(r"width\s*:\s*\d+px")
-    for tag in soup.find_all(style=True):
-        if fixed_width_pattern.search(str(tag["style"])):
-            issues.append(f"고정 width px 스타일 감지: {tag.name}")
-
-    return issues

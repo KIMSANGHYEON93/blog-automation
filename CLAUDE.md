@@ -147,10 +147,10 @@ WAITING → GENERATING → PENDING → PUBLISHING → PUBLISHED → REVISION_PEN
 
 ### Pipeline A (`n8n/`)
 
-- `workflow_complete.json`이 메인 워크플로우, `workflow_keyword_research.json`은 키워드 리서치용
+- `workflow_complete.json`이 메인 워크플로우
 - `code_nodes/*.js`는 Code 노드의 원본 소스이고, 워크플로우 JSON의 `jsCode` 필드에 **인라인 복사**되어 있음(동기화 스크립트 없음). `.js`만 고치면 n8n에 반영되지 않으므로 JSON도 같이 수정하거나 n8n UI에 다시 붙여넣을 것. `make test-n8n`(`n8n/code_nodes/tests/workflow_sync.test.js`)이 둘의 일치와 jsCode 문법을 검사한다
 - **n8n 보안**: URL Validation·Fetch Official Docs는 내부 주소를 요청하지 않고 리다이렉트를 단계마다 검사한다. 컨테이너에는 `.env` 전체가 아니라 워크플로가 쓰는 `$env` 키만 넣는다 — 새 `$env` 키를 쓰면 `docker-compose.yml`에도 추가. 적용·롤백은 `docs/N8N_SECURITY.md`
-- **티스토리 프롬프트 원본은 `code_nodes/route_prompt_workflow.js`**(노드 `Route Prompt (A/B/C)`, PROMPT_A/B/C 인라인 + 공통 규칙 노트). `route_prompt.js`와 `prompts/prompt_a|b|c*.md`는 배포되지 않고 이미 내용이 갈라졌다 — 고쳐도 n8n에 반영되지 않는다. 교차 검증은 `prompt_d`, `*_v1.md`는 이전 버전
+- **티스토리 프롬프트 원본은 `code_nodes/route_prompt_workflow.js`**(노드 `Route Prompt (A/B/C)`, PROMPT_A/B/C 인라인 + 공통 규칙 노트). 교차 검증 프롬프트 원본은 `code_nodes/build_verify_request.js`의 `SYSTEM_PROMPT`. 티스토리 프롬프트는 이 두 파일에만 있다(예전 `route_prompt.js`·`prompts/prompt_a~d*.md` 사본은 배포되지 않고 내용이 갈라져 삭제함)
 - 프롬프트 분기: 시트 **D열 `콘텐츠유형`**에 비교/트렌드가 있거나 키워드에 `vs`가 있으면 B, 에러/트러블슈팅/해결이면 C, 나머지 A. `add_keyword_row`(대시보드·CLI 등록)는 D열을 비우므로 트러블슈팅 글을 원하면 D열을 따로 채워야 한다
 - 티스토리 워크플로 ID는 `ty52rqOEJ6ZjNF2L`. 반영은 백업 후 같은 ID로 `n8n import:workflow` → `n8n update:workflow --id=… --active=true` → `docker compose restart n8n`(절차는 `docs/EXECUTION_GUIDE.md`). 키워드 하나만 다시 만들 때는 시트 상태를 `대기`로 두고 `docker exec blog-automation-n8n-1 n8n execute --id ty52rqOEJ6ZjNF2L`
 - **키워드 발굴 조회 기간**: `DEFAULT_LOOKBACK_DAYS = 90`. 저트래픽 블로그에서 28일 창은 쿼리별 노출이 흩어져 `min_impressions=5`를 아무도 못 넘긴다(2026-09-23 실측: 28일 0건 / 90일 10건). `--discover-days`로 조절

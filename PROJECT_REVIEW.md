@@ -100,9 +100,9 @@
 
 | 유형 | 프롬프트 | 예시 |
 |------|----------|------|
-| 용어 정의 | prompt_a_terminology | "Kubernetes란 무엇인가" |
-| 비교 분석 | prompt_b_comparison | "Docker vs Podman 비교" |
-| 에러 해결 | prompt_c_troubleshooting | "OOM Killer 원인과 해결" |
+| 용어 정의 | `PROMPT_A` (`route_prompt_workflow.js`) | "Kubernetes란 무엇인가" |
+| 비교 분석 | `PROMPT_B` (`route_prompt_workflow.js`) | "Docker vs Podman 비교" |
+| 에러 해결 | `PROMPT_C` (`route_prompt_workflow.js`) | "OOM Killer 원인과 해결" |
 
 ### 4. Lenient JSON 파서
 

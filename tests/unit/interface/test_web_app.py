@@ -497,6 +497,14 @@ class TestDocCapture:
         assert 'action="/posts/2/regenerate"' in html
         assert "올린 사진·캡처 표시도 사라집니다" in html
 
+    def test_다시_생성_경고는_본문_내용과_상관없이_보인다(self):
+        h, _ = self._harness()
+        post = next(p for p in h.repo.find_all() if p.row_index == 2)
+        post.content = PostContent(title="t", body_markdown="본문\n\n[[직접 해 보니]]")
+        html = h.client.get("/posts/2").get_data(as_text=True)
+        assert "본문 전체가 새 초안으로 바뀝니다" in html
+        assert "직접 쓴 경험" not in html
+
     def test_참고자료_주소를_화면에_보여준다(self):
         h, _ = self._harness('["https://a.com/doc"]')
         html = h.client.get("/posts/2").get_data(as_text=True)

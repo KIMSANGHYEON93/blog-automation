@@ -294,17 +294,7 @@ python scripts/update_dashboard.py
 
 Google Sheets의 성과 대시보드, 키워드 피라미드, 파이프라인 로그, 사용 가이드 탭을 자동 업데이트합니다.
 
-### 키워드 일괄 추가
-
-```bash
-# 미리보기
-python scripts/add_keywords.py --dry-run
-
-# 실행
-python scripts/add_keywords.py
-```
-
-새 키워드를 Google Sheets에 일괄 추가합니다.
+키워드 추가는 관리자 대시보드 키워드 화면이나 `--discover-keywords --auto-register`·`--generate-term-keywords --auto-register`로 합니다.
 
 ---
 
@@ -323,38 +313,9 @@ python scripts/add_keywords.py
 | 15:00 | 대시보드 업데이트 | `run_dashboard.sh` |
 | 월 02:00 | GSC 키워드 발굴 (주 1회) | `run_pipeline_b.sh --discover-keywords` |
 
-### crontab 설정
+### 운영 스케줄 (launchd)
 
-```bash
-crontab -e
-```
-
-```cron
-# ============================================================
-# Blog Automation — Pipeline B 전체 스케줄 (Asia/Seoul)
-# ============================================================
-
-# 08:30 발행실패 자동 복구
-30 8 * * * "/path/to/blog-automation/run_pipeline_b.sh" --recover-failed
-
-# 09:00 티스토리 자동 발행 (메인)
-0 9 * * * "/path/to/blog-automation/run_pipeline_b.sh"
-
-# 10:00 수정대기 글 업데이트
-0 10 * * * "/path/to/blog-automation/run_pipeline_b.sh" --revise
-
-# 14:00 색인 상태 점검
-0 14 * * * "/path/to/blog-automation/run_pipeline_b.sh" --check-index
-
-# 14:30 Indexing API 요청 (INDEXING_API_ENABLED=false면 로그만)
-30 14 * * * "/path/to/blog-automation/run_pipeline_b.sh" --submit-index
-
-# 15:00 성과 대시보드 업데이트
-0 15 * * * "/path/to/blog-automation/run_dashboard.sh"
-
-# 02:00 (월) GSC 키워드 발굴 — 주 1회
-0 2 * * 1 "/path/to/blog-automation/run_pipeline_b.sh" --discover-keywords
-```
+운영 환경은 crontab을 쓰지 않고 launchd(`~/Library/LaunchAgents/com.blog-automation.*.plist`)로 모드별로 실행합니다(중복 실행 방지). 실제 시각과 plist 목록은 `CLAUDE.md`의 CLI 절을 기준으로 하고, 위 표와 다르면 `CLAUDE.md`를 따릅니다.
 
 ### 실행 스크립트
 
@@ -372,15 +333,9 @@ crontab -e
 
 ## 8. 모니터링
 
-### 상태 확인 스크립트
+### 상태 확인
 
-```bash
-# 전체 파이프라인 상태 점검
-./check_status.sh
-
-# 최근 실행 결과
-./check_last_run.sh
-```
+`scripts/health_check.py`(읽기 전용)가 launchd 종료 코드·당일 발행·락·n8n 컨테이너를 점검합니다. `--dry-run`으로 알림 메시지만 확인할 수 있습니다(상세: `docs/HEALTH_CHECK.md`).
 
 ### 로그 확인
 

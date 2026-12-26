@@ -553,9 +553,10 @@ def find_cell_by_label(
     return None
 
 
-GATE_ARCHIVE_ROW = 32
+GATE_LABEL_ROW = 32
+GATE_ARCHIVE_ROW = GATE_LABEL_ROW + 1
 GATE_TITLES = ("Go/No-Go 게이트", "항목")
-GATE_ROWS = range(GATE_ARCHIVE_ROW, GATE_ARCHIVE_ROW + len(GATE_TITLES))
+GATE_ROWS = range(GATE_LABEL_ROW, GATE_ARCHIVE_ROW + len(GATE_TITLES))
 
 
 def plan_gate_archive(values: list[list]) -> list[gspread.Cell]:
@@ -567,6 +568,9 @@ def plan_gate_archive(values: list[list]) -> list[gspread.Cell]:
     source = [read_row(13), read_row(14)]
     titles = tuple(row[0] for row in source)
     if titles != GATE_TITLES:
+        if any(title == GATE_TITLES[i] for i, title in enumerate(titles)):
+            mismatch = 14 if titles[0] == GATE_TITLES[0] else 13
+            raise ValueError(f"A{mismatch} 기존 게이트 제목을 확인하세요.")
         for number, row in enumerate(source, 13):
             if all(value == "" for value in row):
                 continue
@@ -576,11 +580,12 @@ def plan_gate_archive(values: list[list]) -> list[gspread.Cell]:
                 raise ValueError(f"{number}행 기존 수식을 확인하세요.")
         return []
 
-    archive = []
-    for offset, row in enumerate(source):
-        target = GATE_ARCHIVE_ROW + offset
+    for target in GATE_ROWS:
         if any(value != "" for value in read_row(target)):
             raise ValueError(f"A{target}:M{target} 게이트 보관 위치에 기존 입력이 있습니다.")
+    archive = [gspread.Cell(GATE_LABEL_ROW, 1, "이전 Go/No-Go 게이트 보관 (16행 판정 참고)")]
+    for offset, row in enumerate(source):
+        target = GATE_ARCHIVE_ROW + offset
         for col, value in enumerate(row, 1):
             if str(value).startswith("="):
                 raise ValueError(f"{col_letter(col)}{13 + offset} 게이트 수식을 확인하세요.")
@@ -610,7 +615,7 @@ def update_dashboard_tab(
     all_values = dashboard.get_all_values(value_render_option="FORMULA")
     archive = plan_gate_archive(all_values)
     if archive and dashboard.row_count < GATE_ROWS.stop - 1:
-        raise ValueError("게이트 보관을 위해 대시보드에 33행까지 확보하세요.")
+        raise ValueError(f"게이트 보관을 위해 대시보드에 {GATE_ROWS.stop - 1}행까지 확보하세요.")
     # 기존 15행은 목표와 주간 실적이 혼재한다. 사용자 지정 목표나 수식은 덮지 않는다.
     goals = {3: "90%+", 7: "95%+", 8: "10+", 9: "500+", 11: "2%+", 13: "30위 이내"}
     if len(all_values) >= 15 and safe_get(all_values[14], 0) == "목표":
@@ -618,12 +623,19 @@ def update_dashboard_tab(
             if safe_get(all_values[14], col - 1) not in ("", expected):
                 raise ValueError(f"{col_letter(col)}15 기존 목표를 확인하세요.")
     # N:O 수동 값·수식을 다른 주로 재귀속하지 않는다.
+    conflicts = []
     for i, wk in enumerate(weekly_kpi):
         idx = DASH_KPI_START_ROW - 1 + i
         if idx < len(all_values):
             old = all_values[idx]
             if any(v != "" for v in old[13:15]) and safe_get(old, 1) != wk["period"]:
-                raise ValueError(f"{idx + 1}행 N:O 수동 입력을 기간별로 보관한 뒤 재실행하세요.")
+                conflicts.append(f"{idx + 1}행")
+    if conflicts:
+        raise ValueError(
+            f"{', '.join(conflicts)} N:O 수동 입력과 새 기간이 달라 "
+            "5개 탭 갱신을 모두 중단했습니다. "
+            "기존 기간별로 보관한 뒤 해당 수동 셀만 비우고 재실행하세요."
+        )
     # B17:C17은 이전 기록 그대로 둔다. 새 요약은 비었거나 자동 생성한 쌍만 갱신한다.
     archive_label = "이전 기록 (현재 집계 제외)"
     old_label = safe_get(all_values[16], 0) if len(all_values) >= 17 else ""

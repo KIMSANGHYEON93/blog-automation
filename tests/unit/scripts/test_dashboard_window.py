@@ -96,7 +96,7 @@ def test_manual_cells_never_reassigned():
 
 
 def legacy_sheet():
-    grid = [[""] * 15 for _ in range(33)]
+    grid = [[""] * 15 for _ in range(34)]
     grid[12][0], grid[13][0] = "Go/No-Go 게이트", "항목"
     grid[12][1:13] = [
         "05/04~05/10",
@@ -156,11 +156,12 @@ def test_migrate_twice_preserves_gate(verdict, legacy):
     for run, day in enumerate((NOW, NOW, NOW + timedelta(weeks=1))):
         weeks = d.compute_weekly_kpi([], as_of=day)
         changes = render([], weeks, grid)
-        assert any(r in (32, 33) for r, _ in changes) == (run == 0)
+        assert any(r in (32, 33, 34) for r, _ in changes) == (run == 0)
         for (row, col), value in changes.items():
             assert row != 16 and col < 14 and (row, col) != (17, 3)
             grid[row - 1][col - 1] = value
-        assert [row[:13] for row in grid[31:33]] == archive
+        assert grid[31][0] == "이전 Go/No-Go 게이트 보관 (16행 판정 참고)"
+        assert [row[:13] for row in grid[32:34]] == archive
         assert [row[1] for row in grid[3:15]] == [wk["period"] for wk in weeks]
         assert grid[16][:3] == ["이전 기록 (현재 집계 제외)", "156", legacy]
         assert grid[18][4].startswith("전체 발행")
@@ -179,6 +180,8 @@ def test_migrate_twice_preserves_gate(verdict, legacy):
         (13, 0, "=A13"),
         (12, 8, "=I4"),
         (31, 0, "메모"),
+        (31, 12, 0),
+        (33, 12, "=A1"),
         (32, 12, '=IF(TRUE,"","")'),
         (14, 2, "=C16"),
         (14, 13, 0),
@@ -220,3 +223,25 @@ def test_position_weight_excludes_unobserved_days():
     for entries, expected in ((data, "1.99"), (data[2:], "미수집"), ([], "미수집")):
         weeks = d.compute_weekly_kpi([], d.aggregate_gsc_by_week(entries, START, 12), as_of=NOW)
         assert render([], weeks)[15, 13] == expected
+
+
+@pytest.mark.parametrize("problem", ["title", "manual", "capacity"])
+def test_preflight_reports_exact_conflicts_without_writes(problem):
+    grid = legacy_sheet()
+    book = Mock()
+    sheet = book.worksheet.return_value
+    sheet.get_all_values.return_value = grid
+    sheet.row_count = 34
+    if problem == "title":
+        grid[13][0] = ""
+        expected = "A14"
+    elif problem == "manual":
+        grid[3][13], grid[9][14], grid[14][13] = 0, '=IF(TRUE,"","")', "수동"
+        expected = "4행, 10행, 15행.*5개 탭"
+    else:
+        sheet.row_count = 33
+        expected = "34행"
+    weeks = d.compute_weekly_kpi([], as_of=NOW)
+    with pytest.raises(ValueError, match=expected):
+        d.update_dashboard_tab(book, d.compute_status_counts([]), {}, {}, {}, weeks)
+    assert sheet.method_calls == [call.get_all_values(value_render_option="FORMULA")]

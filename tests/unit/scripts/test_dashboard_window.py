@@ -56,7 +56,7 @@ def test_gsc_legacy_then_zero_partial_and_missing(capsys):
     dates = [END - timedelta(days=i) for i in range(14, 7, -1)]
     data = [
         dict(date=str(day.date()), clicks=n, impressions=500, position=3)
-        for day, n in zip(dates, [19] * 6 + [16], strict=True)
+        for day, n in zip(dates, [19] * 6 + [16])
     ]
     for partial in (False, True):
         if partial:

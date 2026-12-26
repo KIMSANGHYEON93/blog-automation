@@ -12,11 +12,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
+import time
+import urllib.parse
+import urllib.request
 from collections import Counter
 from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import gspread
 from dotenv import load_dotenv
@@ -80,7 +86,7 @@ DASH_COL_INDEXED = 8        # H: 색인수
 DASH_COL_IMPRESSIONS = 9    # I: 총노출
 DASH_COL_CLICKS = 10        # J: 총클릭
 DASH_COL_CTR = 11           # K: 평균CTR
-DASH_COL_DAILY_VISITS = 12  # L: 일평균유입
+DASH_COL_DAILY_CLICKS = 12  # L: GSC 일평균 클릭
 DASH_COL_AVG_POS = 13       # M: 평균순위
 DASH_COL_ADSENSE = 14       # N: 애드센스수익
 DASH_COL_NOTE = 15          # O: 비고
@@ -108,7 +114,6 @@ COLOR_SEO = {"red": 0.98, "green": 0.92, "blue": 0.80}        # 연한 노랑
 COLOR_MANUAL = {"red": 0.93, "green": 0.93, "blue": 0.93}     # 연한 회색
 COLOR_HEADER = {"red": 0.22, "green": 0.33, "blue": 0.53}     # 진한 파랑
 COLOR_WHITE = {"red": 1, "green": 1, "blue": 1}
-COLOR_GOAL_ROW = {"red": 1.0, "green": 0.95, "blue": 0.80}    # 연한 오렌지
 COLOR_SUMMARY = {"red": 0.90, "green": 0.90, "blue": 0.95}    # 연한 보라
 COLOR_TOP = {"red": 0.96, "green": 0.80, "blue": 0.80}        # 피라미드 Top
 COLOR_MID = {"red": 0.98, "green": 0.93, "blue": 0.80}        # 피라미드 Mid
@@ -175,6 +180,9 @@ def safe_get(row: list, idx: int) -> str:
 
 def parse_datetime(s: str) -> datetime | None:
     """발행일시 문자열 파싱. 실패 시 None."""
+    # Sheets 백업에 날짜 일련번호가 섞이는 경우도 있다.
+    if re.fullmatch(r"\d{5}(?:\.\d+)?", s.strip()):
+        return datetime(1899, 12, 30) + timedelta(days=float(s))
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
             return datetime.strptime(s.strip(), fmt)
@@ -216,7 +224,7 @@ def fetch_gsc_daily(
             "clicks": r["clicks"],
             "impressions": r["impressions"],
             "ctr": r["ctr"],
-            "position": r["position"],
+            "position": r.get("position"),
         }
         for r in rows
     ]
@@ -228,11 +236,11 @@ def aggregate_gsc_by_week(
     """GSC 일별 데이터를 주차별로 집계.
 
     Returns:
-        {1: {"impressions": 2000, "clicks": 100, "ctr": 0.05, "daily_visits": 14.3}, ...}
+        {1: {"impressions": 2000, "clicks": 100, "ctr": 0.05, "daily_clicks": 14.3}, ...}
     """
     weekly: dict[int, dict] = {}
 
-    for entry in gsc_data:
+    for entry in {r["date"]: r for r in gsc_data}.values():
         dt = datetime.strptime(entry["date"], "%Y-%m-%d")
         week_num = (dt - week_start).days // 7 + 1
         if week_num < 1 or week_num > max_weeks:
@@ -241,29 +249,34 @@ def aggregate_gsc_by_week(
         if week_num not in weekly:
             weekly[week_num] = {
                 "impressions": 0, "clicks": 0, "days": 0,
-                "position_sum": 0.0, "position_count": 0,
+                "position_sum": 0.0, "position_impressions": 0,
             }
         wk = weekly[week_num]
         wk["impressions"] += entry["impressions"]
         wk["clicks"] += entry["clicks"]
         wk["days"] += 1
-        wk["position_sum"] += entry["position"]
-        wk["position_count"] += 1
+        wk["through"] = max(wk.get("through", ""), entry["date"])
+        position = entry.get("position")
+        impressions = entry["impressions"]
+        if (isinstance(position, (int, float)) and math.isfinite(position)
+                and position > 0 and impressions > 0):
+            wk["position_sum"] += position * impressions
+            wk["position_impressions"] += impressions
 
-    # CTR, 일평균유입, 평균순위 계산
+    # CTR, GSC 일평균 클릭, 평균순위 계산
     for wk in weekly.values():
         if wk["impressions"] > 0:
             wk["ctr"] = wk["clicks"] / wk["impressions"]
         else:
             wk["ctr"] = 0.0
         if wk["days"] > 0:
-            wk["daily_visits"] = wk["clicks"] / wk["days"]
+            wk["daily_clicks"] = wk["clicks"] / wk["days"]
         else:
-            wk["daily_visits"] = 0.0
-        if wk["position_count"] > 0:
-            wk["avg_position"] = wk["position_sum"] / wk["position_count"]
+            wk["daily_clicks"] = 0.0
+        if wk["position_impressions"] > 0:
+            wk["avg_position"] = wk["position_sum"] / wk["position_impressions"]
         else:
-            wk["avg_position"] = 0.0
+            wk["avg_position"] = None
 
     return weekly
 
@@ -399,74 +412,79 @@ def compute_category_distribution(data: list[list]) -> dict[str, int]:
     return dict(Counter(categories).most_common())
 
 
+def completed_window(as_of: datetime) -> tuple[datetime, datetime]:
+    """한국 달력 기준 최근 종료한 12주. 종료 경계는 이번 월요일 0시."""
+    end = as_of.replace(hour=0, minute=0, second=0, microsecond=0)
+    end -= timedelta(days=end.weekday())
+    return end - timedelta(weeks=12), end
+
+
+def index_sample(log_dir: Path, as_of: datetime) -> str:
+    """최신 점검의 최근 60일 발행 표본만 표시한다."""
+    cutoff = as_of.strftime("check_index_%Y%m%d_%H%M%S.log")
+    logs = sorted(p for p in log_dir.glob("check_index_????????_??????.log") if p.name <= cutoff)
+    if not logs:
+        return "표본 미수집"
+    try:
+        lines = logs[-1].read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return "표본 읽기 실패"
+    for line in reversed(lines):
+        match = re.search(
+            r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*최근 60일 발행 글 색인: (\d+)/(\d+)건",
+            line,
+        )
+        if match:
+            stamp, yes, checked = match.groups()
+            when = parse_datetime(stamp)
+            if when and when <= as_of and 0 <= int(yes) <= int(checked) and int(checked):
+                return f"{stamp[:10]} 최근 60일 발행 표본 {yes}/{checked}"
+            break
+    return "표본 미수집"
+
+
 def compute_weekly_kpi(
     data: list[list],
     gsc_weekly: dict[int, dict] | None = None,
-) -> list[dict[str, object]]:
-    """주차별 상세 KPI 집계 (GSC 성과 데이터 포함).
-
-    각 주차별로 반환:
-    - week, period, new, cumulative, indexed
-    - impressions, clicks, ctr, daily_visits (GSC)
-    - verified_rate, content_rate, pipeline_b_rate
-    """
-    # 각 행의 주차 관련 정보 수집
-    row_info: list[dict] = []
+    *,
+    as_of: datetime | None = None,
+) -> list[dict]:
+    """주별 발행 집단과 해당 기간 GSC 실측치를 같은 달력에 배치한다."""
+    as_of = as_of or datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None)
+    week_start, end = completed_window(as_of)
+    weekly_groups: dict[int, list[dict]] = {}
+    cumulative = 0
     for row in data:
-        pub_str = safe_get(row, IDX_PUBLISHED_AT)
-        if not pub_str:
-            continue
-        dt = parse_datetime(pub_str)
-        if not dt:
+        dt = parse_datetime(safe_get(row, IDX_PUBLISHED_AT))
+        if not dt or dt >= end:
             continue
         status = safe_get(row, IDX_STATUS)
-        # 색인 판정: S열에 값이 있거나, 발행완료/수정대기 (발행 된 글)
+        published = status in (STATUS_PUBLISHED, STATUS_REVISION_PENDING)
+        if dt < week_start:
+            cumulative += int(published)
+            continue
+        week_num = (dt - week_start).days // 7 + 1
         s_val = safe_get(row, IDX_INDEXED).strip().upper()
-        indexed = (
-            s_val in ("TRUE", "O", "Y", "예")
-            or status in (STATUS_PUBLISHED, STATUS_REVISION_PENDING)
-        )
         verified = is_verified_pass(safe_get(row, IDX_VERIFIED))
         has_content = bool(safe_get(row, IDX_CONTENT).strip())
-        row_info.append({
-            "dt": dt,
-            "status": status,
-            "indexed": indexed,
-            "verified": verified,
-            "has_content": has_content,
+        weekly_groups.setdefault(week_num, []).append({
+            "status": status, "published": published,
+            "indexed": s_val in ("TRUE", "O", "Y", "예"),
+            "negative": s_val in ("FALSE", "X", "N", "아니오"),
+            "verified": verified, "has_content": has_content,
         })
 
-    if not row_info:
-        return []
-
-    # 가장 이른 발행일의 월요일 기준 주차 시작
-    min_date = min(r["dt"] for r in row_info)
-    week_start = min_date - timedelta(days=min_date.weekday())
-
-    # 주차별 그룹핑
-    weekly_groups: dict[int, list[dict]] = {}
-    for r in row_info:
-        week_num = (r["dt"] - week_start).days // 7 + 1
-        weekly_groups.setdefault(week_num, []).append(r)
-
-    max_week = max(weekly_groups.keys())
     result = []
-    cumulative = 0
-    if gsc_weekly is None:
-        gsc_weekly = {}
-
-    for w in range(1, min(max_week + 1, 13)):
+    for w in range(1, 13):
         rows_in_week = weekly_groups.get(w, [])
-        new_pub = len(rows_in_week)
+        posts = [r for r in rows_in_week if r["published"]]
+        new_pub = len(posts)
         cumulative += new_pub
-
-        # 기간 계산
         ws = week_start + timedelta(weeks=w - 1)
         we = ws + timedelta(days=6)
-        period = f"{ws.strftime('%m/%d')}~{we.strftime('%m/%d')}"
-
-        # 색인수
-        indexed_count = sum(1 for r in rows_in_week if r["indexed"])
+        period = f"{ws:%Y-%m-%d}~{we:%Y-%m-%d}"
+        indexed_count = sum(r["indexed"] for r in posts)
+        checked = indexed_count + sum(r["negative"] for r in posts)
 
         # 검증통과율
         verified_rows = [r for r in rows_in_week if r["verified"] is not None]
@@ -484,72 +502,40 @@ def compute_weekly_kpi(
             content_rate = "-"
 
         # Pipeline B 성공률 (발행완료 + 수정대기 = 성공)
-        published = sum(
-            1 for r in rows_in_week
-            if r["status"] in (STATUS_PUBLISHED, STATUS_REVISION_PENDING)
-        )
         failed = sum(
             1 for r in rows_in_week if r["status"] == STATUS_FAILED
         )
-        total_attempted = published + failed
-        if total_attempted > 0:
-            pipeline_b_rate = f"{published / total_attempted * 100:.0f}%"
-        else:
-            pipeline_b_rate = "-"
+        total_attempted = new_pub + failed
+        pipeline_b_rate = f"{new_pub / total_attempted:.0%}" if total_attempted else "-"
 
         # GSC 성과 데이터
-        gsc = gsc_weekly.get(w, {})
-        impressions = gsc.get("impressions", 0)
-        clicks = gsc.get("clicks", 0)
-        ctr = gsc.get("ctr", 0.0)
-        daily_visits = gsc.get("daily_visits", 0.0)
-        avg_position = gsc.get("avg_position", 0.0)
-
+        gsc = (gsc_weekly or {}).get(w, {})
+        days = gsc.get("days", 0)
+        coverage = "미수집" if not days else f"{days}/7일"
+        if 0 < days < 7:
+            coverage += " 불완전"
+        avg_position = gsc.get("avg_position")
         result.append({
-            "week": f"W{w}",
+            "week": ws.strftime("%G-W%V"),
             "period": period,
+            "coverage": coverage,
+            "through": gsc.get("through"),
             "new": new_pub,
             "cumulative": cumulative,
-            "indexed": indexed_count,
-            "impressions": impressions,
-            "clicks": clicks,
-            "ctr": f"{ctr * 100:.1f}%" if impressions else "-",
-            "daily_visits": f"{daily_visits:.1f}" if clicks else "-",
+            "indexed": f"{indexed_count}/{checked} · 미확인 {new_pub - checked}"
+            if checked else f"미확인 {new_pub}",
+            "impressions": gsc.get("impressions"),
+            "clicks": gsc.get("clicks"),
+            "ctr": f"{gsc['ctr']:.1%}" if gsc.get("impressions") else "-",
+            "daily_clicks": f"{gsc['daily_clicks']:.1f}" if days else "미수집",
             "verified_rate": verified_rate,
             "content_rate": content_rate,
             "pipeline_b_rate": pipeline_b_rate,
-            "avg_position": f"{avg_position:.1f}" if avg_position else "-",
+            "avg_position": f"{avg_position:.2f}" if avg_position is not None else "미수집",
         })
 
     return result
 
-
-def get_week_start_from_data(data: list[list]) -> datetime | None:
-    """키워드 캘린더 데이터에서 가장 이른 발행일의 월요일을 반환."""
-    for row in data:
-        pub_str = safe_get(row, IDX_PUBLISHED_AT)
-        if pub_str:
-            dt = parse_datetime(pub_str)
-            if dt:
-                dates = [dt]
-                break
-    else:
-        return None
-
-    for row in data:
-        pub_str = safe_get(row, IDX_PUBLISHED_AT)
-        if pub_str:
-            dt = parse_datetime(pub_str)
-            if dt:
-                dates.append(dt)
-
-    min_date = min(dates)
-    return min_date - timedelta(days=min_date.weekday())
-
-
-# ---------------------------------------------------------------------------
-# 성과 대시보드 업데이트
-# ---------------------------------------------------------------------------
 
 def find_cell_by_label(
     all_values: list[list], label: str, *, exact: bool = False,
@@ -567,6 +553,46 @@ def find_cell_by_label(
     return None
 
 
+GATE_LABEL_ROW = 32
+GATE_ARCHIVE_ROW = GATE_LABEL_ROW + 1
+GATE_TITLES = ("Go/No-Go 게이트", "항목")
+GATE_ROWS = range(GATE_LABEL_ROW, GATE_ARCHIVE_ROW + len(GATE_TITLES))
+
+
+def plan_gate_archive(values: list[list]) -> list[gspread.Cell]:
+    """기존 게이트 두 행을 한 번만 복사한다. 수식은 위치에 따라 의미가 달라진다."""
+    def read_row(number: int) -> list:
+        row = values[number - 1] if len(values) >= number else []
+        return [safe_get(row, col) for col in range(DASH_COL_AVG_POS)]
+
+    source = [read_row(13), read_row(14)]
+    titles = tuple(row[0] for row in source)
+    if titles != GATE_TITLES:
+        if any(title == GATE_TITLES[i] for i, title in enumerate(titles)):
+            mismatch = 14 if titles[0] == GATE_TITLES[0] else 13
+            raise ValueError(f"A{mismatch} 기존 게이트 제목을 확인하세요.")
+        for number, row in enumerate(source, 13):
+            if all(value == "" for value in row):
+                continue
+            if not re.fullmatch(r"\d{4}-W\d{2} · GSC (미수집|7/7일|[1-6]/7일 불완전)", str(row[0])):
+                raise ValueError(f"A{number} 기존 게이트 제목을 확인하세요.")
+            if any(str(value).startswith("=") for value in row):
+                raise ValueError(f"{number}행 기존 수식을 확인하세요.")
+        return []
+
+    for target in GATE_ROWS:
+        if any(value != "" for value in read_row(target)):
+            raise ValueError(f"A{target}:M{target} 게이트 보관 위치에 기존 입력이 있습니다.")
+    archive = [gspread.Cell(GATE_LABEL_ROW, 1, "이전 Go/No-Go 게이트 보관 (16행 판정 참고)")]
+    for offset, row in enumerate(source):
+        target = GATE_ARCHIVE_ROW + offset
+        for col, value in enumerate(row, 1):
+            if str(value).startswith("="):
+                raise ValueError(f"{col_letter(col)}{13 + offset} 게이트 수식을 확인하세요.")
+            archive.append(gspread.Cell(target, col, value))
+    return archive
+
+
 def update_dashboard_tab(
     spreadsheet: gspread.Spreadsheet,
     status_counts: dict[str, int],
@@ -576,6 +602,8 @@ def update_dashboard_tab(
     weekly_kpi: list[dict[str, object]],
     *,
     dry_run: bool = False,
+    sample: str = "표본 미수집",
+    as_of: datetime | None = None,
 ) -> None:
     """성과 대시보드 탭 업데이트."""
     try:
@@ -584,7 +612,47 @@ def update_dashboard_tab(
         print("'성과 대시보드' 탭을 찾을 수 없습니다.")
         return
 
-    all_values = dashboard.get_all_values()
+    all_values = dashboard.get_all_values(value_render_option="FORMULA")
+    archive = plan_gate_archive(all_values)
+    if archive and dashboard.row_count < GATE_ROWS.stop - 1:
+        raise ValueError(f"게이트 보관을 위해 대시보드에 {GATE_ROWS.stop - 1}행까지 확보하세요.")
+    # 기존 15행은 목표와 주간 실적이 혼재한다. 사용자 지정 목표나 수식은 덮지 않는다.
+    goals = {3: "90%+", 7: "95%+", 8: "10+", 9: "500+", 11: "2%+", 13: "30위 이내"}
+    if len(all_values) >= 15 and safe_get(all_values[14], 0) == "목표":
+        for col, expected in {**goals, 12: "20+"}.items():
+            if safe_get(all_values[14], col - 1) not in ("", expected):
+                raise ValueError(f"{col_letter(col)}15 기존 목표를 확인하세요.")
+    # N:O 수동 값·수식을 다른 주로 재귀속하지 않는다.
+    conflicts = []
+    for i, wk in enumerate(weekly_kpi):
+        idx = DASH_KPI_START_ROW - 1 + i
+        if idx < len(all_values):
+            old = all_values[idx]
+            if any(v != "" for v in old[13:15]) and safe_get(old, 1) != wk["period"]:
+                conflicts.append(f"{idx + 1}행")
+    if conflicts:
+        raise ValueError(
+            f"{', '.join(conflicts)} N:O 수동 입력과 새 기간이 달라 "
+            "5개 탭 갱신을 모두 중단했습니다. "
+            "기존 기간별로 보관한 뒤 해당 수동 셀만 비우고 재실행하세요."
+        )
+    # B17:C17은 이전 기록 그대로 둔다. 새 요약은 비었거나 자동 생성한 쌍만 갱신한다.
+    archive_label = "이전 기록 (현재 집계 제외)"
+    old_label = safe_get(all_values[16], 0) if len(all_values) >= 17 else ""
+    if old_label not in ("", "총 발행수", archive_label):
+        raise ValueError("A17 사용자 입력을 확인하세요.")
+    total_row = all_values[18] if len(all_values) >= 19 else []
+    label, count = safe_get(total_row, 4), safe_get(total_row, 5)
+    if (label, count) != ("", "") and not (
+        re.fullmatch(r"전체 발행 \(\d{4}-\d{2}-\d{2} 진행 주 포함\)", str(label))
+        and str(count).isdigit()
+    ):
+        raise ValueError("E19:F19 전체 발행 요약 위치에 기존 입력이 있습니다.")
+    # 보관된 제목이나 메모가 상태·품질 항목 검색에 걸리지 않도록 제외한다.
+    all_values = [
+        row[:13] if num > 17 and num not in GATE_ROWS else []
+        for num, row in enumerate(all_values, 1)
+    ]
     cells_to_update: list[gspread.Cell] = []
 
     # --- 현재 상태 요약 ---
@@ -595,7 +663,7 @@ def update_dashboard_tab(
     status_label_map = [
         ("총 키워드", status_counts["총 키워드"]),
         ("발행대기", status_counts[STATUS_PENDING]),
-        ("발행완료", published_total),
+        ("발행완료", status_counts[STATUS_PUBLISHED]),
         ("발행실패", status_counts[STATUS_FAILED]),
         ("수정대기", status_counts[STATUS_REVISION_PENDING]),
         ("생성중", status_counts[STATUS_GENERATING]),
@@ -605,8 +673,6 @@ def update_dashboard_tab(
     matched_positions: set[tuple[int, int]] = set()
     for label, value in status_label_map:
         pos = find_cell_by_label(all_values, label, exact=True)
-        if not pos:
-            pos = find_cell_by_label(all_values, label)
         if pos and pos not in matched_positions:
             matched_positions.add(pos)
             r, c = pos
@@ -629,72 +695,56 @@ def update_dashboard_tab(
     # --- 주간 KPI 헤더 (Row 3) ---
     # 그룹: 기본 | Pipeline A | Pipeline B | SEO성과 | 수동
     kpi_headers = [
-        (DASH_COL_WEEK, "주차"), (DASH_COL_PERIOD, "기간"),
+        (DASH_COL_WEEK, "주차"), (DASH_COL_PERIOD, "발행 기간"),
         (DASH_COL_PIPELINE_A, "PL-A성공률"), (DASH_COL_VERIFY_RATE, "검증통과율"),
         (DASH_COL_NEW, "신규발행"), (DASH_COL_CUMULATIVE, "누적발행"),
         (DASH_COL_PIPELINE_B, "PL-B성공률"),
-        (DASH_COL_INDEXED, "색인수"), (DASH_COL_IMPRESSIONS, "총노출"),
+        (DASH_COL_INDEXED, "S열 색인/판정 (점검일 미상)"), (DASH_COL_IMPRESSIONS, "총노출"),
         (DASH_COL_CLICKS, "총클릭"), (DASH_COL_CTR, "평균CTR"),
-        (DASH_COL_DAILY_VISITS, "일평균유입"), (DASH_COL_AVG_POS, "평균순위"),
-        (DASH_COL_ADSENSE, "애드센스수익"), (DASH_COL_NOTE, "비고"),
+        (DASH_COL_DAILY_CLICKS, "GSC 일평균 클릭"), (DASH_COL_AVG_POS, "평균순위"),
     ]
     for col, header in kpi_headers:
+        if col in goals:
+            header += f" (목표 {goals[col]})"
         cells_to_update.append(gspread.Cell(row=3, col=col, value=header))
 
     # --- 주간 KPI 데이터 (고정 컬럼 위치 사용) ---
     for i, wk in enumerate(weekly_kpi):
         row_num = DASH_KPI_START_ROW + i
+        week_label = f"{wk['week']} · GSC {wk['coverage']}"
+        impressions = wk["impressions"]
+        clicks = wk["clicks"]
         cells_to_update.extend([
+            gspread.Cell(row=row_num, col=DASH_COL_WEEK, value=week_label),
             gspread.Cell(row=row_num, col=DASH_COL_PERIOD, value=str(wk["period"])),
             gspread.Cell(row=row_num, col=DASH_COL_NEW, value=str(wk["new"])),
             gspread.Cell(row=row_num, col=DASH_COL_CUMULATIVE, value=str(wk["cumulative"])),
             gspread.Cell(row=row_num, col=DASH_COL_INDEXED, value=str(wk["indexed"])),
-            gspread.Cell(row=row_num, col=DASH_COL_IMPRESSIONS, value=str(wk["impressions"])),
-            gspread.Cell(row=row_num, col=DASH_COL_CLICKS, value=str(wk["clicks"])),
+            gspread.Cell(row=row_num, col=DASH_COL_IMPRESSIONS,
+                         value=str(impressions) if impressions is not None else "미수집"),
+            gspread.Cell(row=row_num, col=DASH_COL_CLICKS,
+                         value=str(clicks) if clicks is not None else "미수집"),
             gspread.Cell(row=row_num, col=DASH_COL_CTR, value=str(wk["ctr"])),
-            gspread.Cell(row=row_num, col=DASH_COL_DAILY_VISITS, value=str(wk["daily_visits"])),
+            gspread.Cell(row=row_num, col=DASH_COL_DAILY_CLICKS, value=str(wk["daily_clicks"])),
             gspread.Cell(row=row_num, col=DASH_COL_VERIFY_RATE, value=str(wk["verified_rate"])),
             gspread.Cell(row=row_num, col=DASH_COL_PIPELINE_A, value=str(wk["content_rate"])),
             gspread.Cell(row=row_num, col=DASH_COL_PIPELINE_B, value=str(wk["pipeline_b_rate"])),
             gspread.Cell(row=row_num, col=DASH_COL_AVG_POS, value=str(wk["avg_position"])),
         ])
 
-    # --- 목표행 (Row 15): 기획 기준값 ---
-    goal_row = 15
-    goal_labels = [
-        (DASH_COL_WEEK, "목표"),
-        (DASH_COL_PIPELINE_A, "90%+"),
-        (DASH_COL_PIPELINE_B, "95%+"),
-        (DASH_COL_INDEXED, "10+"),
-        (DASH_COL_IMPRESSIONS, "500+"),
-        (DASH_COL_DAILY_VISITS, "20+"),
-        (DASH_COL_CTR, "2%+"),
-        (DASH_COL_AVG_POS, "30위 이내"),
-    ]
-    for col, val in goal_labels:
-        cells_to_update.append(gspread.Cell(row=goal_row, col=col, value=val))
-
     # --- 요약 섹션 (Row 17~21) ---
     if weekly_kpi:
-        total_published = weekly_kpi[-1]["cumulative"] if weekly_kpi else 0
-        total_indexed = sum(int(wk.get("indexed", 0)) for wk in weekly_kpi)
-        index_rate = (
-            f"{total_indexed / total_published * 100:.0f}%"
-            if total_published else "-"
-        )
-        total_impr = sum(int(wk.get("impressions", 0)) for wk in weekly_kpi)
-        total_clicks = sum(int(wk.get("clicks", 0)) for wk in weekly_kpi)
-        avg_ctr = (
-            f"{total_clicks / total_impr * 100:.1f}%"
-            if total_impr else "-"
-        )
-        # 최신 일평균유입
-        latest_daily = "-"
-        for wk in reversed(weekly_kpi):
-            dv = wk.get("daily_visits", "-")
-            if dv != "-" and dv != "0.0":
-                latest_daily = dv
-                break
+        total_impr = sum(wk["impressions"] or 0 for wk in weekly_kpi)
+        total_clicks = sum(wk["clicks"] or 0 for wk in weekly_kpi)
+        avg_ctr = f"{total_clicks / total_impr:.1%}" if total_impr else "-"
+        latest = weekly_kpi[-1]
+        through = max((wk["through"] for wk in weekly_kpi if wk["through"]), default="미수집")
+        latest_daily = str(latest["daily_clicks"])
+        if latest["through"]:
+            latest_daily += f" ({latest['coverage']})"
+        if through != "미수집":
+            latest_daily += f" · GSC 최종 {through}"
+        as_of = as_of or datetime.now(ZoneInfo("Asia/Seoul"))
         # 반려율 (수정대기 / 총 발행시도)
         revision_count = status_counts.get(STATUS_REVISION_PENDING, 0)
         total_attempted = (
@@ -707,11 +757,15 @@ def update_dashboard_tab(
             if total_attempted else "-"
         )
 
+        cells_to_update.extend([
+            gspread.Cell(17, 1, archive_label),
+            gspread.Cell(19, 5, f"전체 발행 ({as_of:%Y-%m-%d} 진행 주 포함)"),
+            gspread.Cell(19, 6, str(published_total)),
+        ])
         summary_data = [
-            (17, "총 발행수", str(total_published)),
-            (18, "누적 색인률", index_rate),
-            (19, "전체 평균CTR", avg_ctr),
-            (20, "최근 일평균유입", str(latest_daily)),
+            (18, "색인/점검 (표본 한정)", sample),
+            (19, "최근 완료 12주 GSC 수집분 CTR", avg_ctr),
+            (20, "직전 주 GSC 일평균 클릭 (GA4 사용자 미수집)", latest_daily),
             (21, "반려율", rejection_rate),
         ]
         for row_num, label, value in summary_data:
@@ -735,6 +789,10 @@ def update_dashboard_tab(
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
         cells_to_update.append(gspread.Cell(row=r + 1, col=c + 2, value=now_str))
 
+    cells_to_update = [cell for cell in cells_to_update if cell.col < DASH_COL_ADSENSE]
+    if any(cell.row in GATE_ROWS for cell in cells_to_update):
+        raise ValueError("자동 집계 영역이 게이트 보관 위치와 겹칩니다.")
+    cells_to_update.extend(archive)
     if dry_run:
         print(f"\n[성과 대시보드] {len(cells_to_update)}개 셀 업데이트 예정:")
         for cell in cells_to_update:
@@ -742,7 +800,11 @@ def update_dashboard_tab(
         return
 
     if cells_to_update:
-        dashboard.update_cells(cells_to_update)
+        # 구간 사이의 판정값·수식(16행, C17 등)은 쓰기 범위 자체에서 제외한다.
+        dashboard.batch_update([
+            {"range": f"{col_letter(cell.col)}{cell.row}", "values": [[cell.value]]}
+            for cell in cells_to_update
+        ], raw=True)
         print(f"[성과 대시보드] {len(cells_to_update)}개 셀 업데이트 완료")
     else:
         print("[성과 대시보드] 업데이트할 셀 없음")
@@ -768,7 +830,7 @@ def format_dashboard(ws: gspread.Worksheet, kpi_weeks: int) -> None:
         (f"{col_letter(DASH_COL_ADSENSE)}2:{col_letter(DASH_COL_NOTE)}2",
          "수동입력", COLOR_MANUAL),
     ]
-    for rng, label, _color in groups:
+    for rng, _label, _color in groups:
         ws.merge_cells(rng)
     # 그룹 헤더 값 기록
     ws.update(values=[["기본"]], range_name="A2")
@@ -806,17 +868,12 @@ def format_dashboard(ws: gspread.Worksheet, kpi_weeks: int) -> None:
             f"A{DASH_KPI_START_ROW}:{last_col}{kpi_last_row}",
             {**FMT_CENTER, **FMT_BORDER_ALL},
         ))
-
-    # Row 15 목표행: 오렌지 배경 + 볼드
-    formats.append((f"A15:{last_col}15", {
-        "backgroundColor": COLOR_GOAL_ROW,
-        **FMT_BOLD,
-        **FMT_CENTER,
-        **FMT_BORDER_ALL,
-    }))
+        # 이전 15행 목표 강조를 자동 실적 영역에서만 해제한다.
+        formats.append(("A15:M15", {"backgroundColor": COLOR_WHITE, "textFormat": {"bold": False}}))
 
     # Row 17~21 요약 섹션: 보라 배경
-    formats.append(("A17:B21", {
+    formats.append(("E19:F19", {"backgroundColor": COLOR_SUMMARY, **FMT_BOLD}))
+    formats.append(("A18:B21", {
         "backgroundColor": COLOR_SUMMARY,
         **FMT_BOLD,
         **FMT_BORDER_ALL,
@@ -884,9 +941,6 @@ def update_sheet2_references(
 # 키워드 캘린더 메타 컬럼 자동 채우기 (CPC / 난이도 / 우선순위 / 예정일)
 # ---------------------------------------------------------------------------
 
-import time
-import urllib.request
-import urllib.parse
 
 # SerpAPI 무료 플랜은 월 250건이고 Pipeline A 콘텐츠 생성도 같은 한도를 사용한다.
 # 난이도가 비어 있는 키워드만 조회하고, 한 번 실행의 호출 시도 수를 제한한다.
@@ -1380,7 +1434,6 @@ def build_pipeline_log(data: list[list]) -> list[list[str]]:
 
         # 상태 기반 추론 (수정대기도 발행은 완료된 것)
         is_published = status in (STATUS_PUBLISHED, STATUS_REVISION_PENDING)
-        is_failed = status == STATUS_FAILED
 
         # 실행ID: 발행일 기반 또는 키워드번호 기반
         exec_id = f"PB-{no}" if no else f"PB-{keyword[:8]}"
@@ -1495,10 +1548,34 @@ def format_pipeline_log(
 
 GUIDE_TAB_INFO = [
     ["탭 이름", "용도", "작성 주체", "업데이트 주기", "비고"],
-    ["키워드 캘린더", "키워드 기획 + 콘텐츠 생성/발행 상태 관리", "n8n (자동) + 운영자", "매일", "메인 데이터 소스"],
-    ["성과 대시보드", "주간 KPI, 상태 요약, 품질 지표", "스크립트 (자동)", "주 1회+", "update_dashboard.py"],
-    ["키워드 피라미드", "허브-스포크 내부 링크 설계 맵", "스크립트 (자동)", "주 1회", "SEO 전략 참조"],
-    ["파이프라인 로그", "n8n/Pipeline B 실행 이력 추적", "스크립트 (자동)", "매 실행 후", "장애 추적용"],
+    [
+        "키워드 캘린더",
+        "키워드 기획 + 콘텐츠 생성/발행 상태 관리",
+        "n8n (자동) + 운영자",
+        "매일",
+        "메인 데이터 소스",
+    ],
+    [
+        "성과 대시보드",
+        "완료 12주 GSC 클릭·전체 발행·색인 표본",
+        "스크립트 (자동)",
+        "주 1회+",
+        "update_dashboard.py",
+    ],
+    [
+        "키워드 피라미드",
+        "허브-스포크 내부 링크 설계 맵",
+        "스크립트 (자동)",
+        "주 1회",
+        "SEO 전략 참조",
+    ],
+    [
+        "파이프라인 로그",
+        "n8n/Pipeline B 실행 이력 추적",
+        "스크립트 (자동)",
+        "매 실행 후",
+        "장애 추적용",
+    ],
     ["사용 가이드", "탭 사용법, QA 기준, 주의사항", "운영자", "필요 시", "이 탭"],
 ]
 
@@ -1506,7 +1583,8 @@ GUIDE_N8N_NOTES = [
     "",
     "=== n8n 연동 주의사항 ===",
     "1. 키워드 캘린더 시트의 열 순서를 변경하지 마세요 — n8n 노드가 컬럼 인덱스를 참조합니다.",
-    "2. 상태(J열) 값은 정해진 값만 사용하세요: 대기, 생성중, 발행대기, 발행중, 발행완료, 발행실패, 수정대기.",
+    "2. 상태(J열) 값은 정해진 값만 사용하세요: 대기, 생성중, 발행대기, "
+    "발행중, 발행완료, 발행실패, 수정대기.",
     "3. 시트 이름(탭명)을 변경하면 n8n 워크플로우와 Python 스크립트 모두 수정이 필요합니다.",
     "4. 서비스 계정 권한: Google Sheets API + Search Console API가 모두 활성화되어야 합니다.",
     "5. n8n 크론 스케줄(01:00)과 Pipeline B(09:00)는 최소 6시간 간격을 유지하세요.",
@@ -1644,19 +1722,22 @@ def print_summary(
             f"{'PL-A':>5} {'검증률':>6} "
             f"{'신규':>4} {'누적':>4} {'PL-B':>5} "
             f"{'색인':>4} {'노출':>7} {'클릭':>5} {'CTR':>6} "
-            f"{'일유입':>6} {'순위':>5}"
+            f"{'일클릭':>6} {'순위':>5}"
         )
         print(header)
         print("  " + "-" * (len(header) - 2))
         for wk in weekly_kpi:
+            impressions = wk["impressions"] if wk["impressions"] is not None else "미수집"
+            clicks = wk["clicks"] if wk["clicks"] is not None else "미수집"
             print(
                 f"  {wk['week']:<5} {wk['period']:<14} "
                 f"{wk['content_rate']:>5} {wk['verified_rate']:>6} "
                 f"{wk['new']:>4} {wk['cumulative']:>4} "
                 f"{wk['pipeline_b_rate']:>5} "
-                f"{wk['indexed']:>4} {wk['impressions']:>7} "
-                f"{wk['clicks']:>5} {wk['ctr']:>6} "
-                f"{wk['daily_visits']:>6} {wk['avg_position']:>5}"
+                f"{wk['indexed']:>4} {impressions:>7} "
+                f"{clicks:>5} {wk['ctr']:>6} "
+                f"{wk['daily_clicks']:>6} {wk['avg_position']:>5} "
+                f"{wk['coverage']} {wk['through'] or '-'}"
             )
 
     print("\n" + "=" * 80)
@@ -1702,18 +1783,20 @@ def main() -> None:
     site_url = f"https://{blog_name}.tistory.com/" if blog_name else ""
     gsc_weekly: dict[int, dict] = {}
 
+    as_of = datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None)
+    week_start, end = completed_window(as_of)
+    sample = index_sample(Path(__file__).resolve().parents[1] / "logs", as_of)
+    print(f"집계 기준 {as_of:%Y-%m-%d} · 색인 {sample}")
     if site_url:
-        week_start = get_week_start_from_data(data)
-        if week_start:
-            start_date = week_start.strftime("%Y-%m-%d")
-            end_date = datetime.now().strftime("%Y-%m-%d")
-            print(f"\nGSC 성과 데이터 조회: {start_date} ~ {end_date}")
-            try:
-                gsc_daily = fetch_gsc_daily(args.creds, site_url, start_date, end_date)
-                gsc_weekly = aggregate_gsc_by_week(gsc_daily, week_start, 12)
-                print(f"  → {len(gsc_daily)}일치 데이터, {len(gsc_weekly)}주차 집계 완료")
-            except Exception as e:
-                print(f"  → GSC 조회 실패 (계속 진행): {e}")
+        start_date = week_start.strftime("%Y-%m-%d")
+        end_date = (end - timedelta(days=1)).strftime("%Y-%m-%d")
+        print(f"\nGSC 성과 데이터 조회: {start_date} ~ {end_date}")
+        try:
+            gsc_daily = fetch_gsc_daily(args.creds, site_url, start_date, end_date)
+            gsc_weekly = aggregate_gsc_by_week(gsc_daily, week_start, 12)
+            print(f"  → {len(gsc_daily)}일치 데이터, {len(gsc_weekly)}주차 집계 완료")
+        except Exception as e:
+            print(f"  → GSC 조회 실패 (계속 진행): {e}")
     else:
         print("\nTISTORY_BLOG 미설정 — GSC 데이터 건너뜀")
 
@@ -1722,21 +1805,21 @@ def main() -> None:
     quality_metrics = compute_quality_metrics(data)
     cwv_metrics = compute_cwv_metrics(data)
     category_dist = compute_category_distribution(data)
-    weekly_kpi = compute_weekly_kpi(data, gsc_weekly=gsc_weekly)
+    weekly_kpi = compute_weekly_kpi(data, gsc_weekly=gsc_weekly, as_of=as_of)
 
     # 결과 출력
     print_summary(status_counts, quality_metrics, cwv_metrics, category_dist, weekly_kpi)
-
-    # 0. 키워드 캘린더 메타 자동 채우기
-    print("\n[0/4] 키워드 캘린더 메타 채우기 (CPC/난이도/우선순위/예정일)...")
-    fill_keyword_meta(spreadsheet, dry_run=args.dry_run)
 
     # 1. 성과 대시보드 업데이트
     print("\n[1/4] 성과 대시보드 업데이트 중...")
     update_dashboard_tab(
         spreadsheet, status_counts, quality_metrics, cwv_metrics,
-        category_dist, weekly_kpi, dry_run=args.dry_run,
+        category_dist, weekly_kpi, dry_run=args.dry_run, sample=sample, as_of=as_of,
     )
+
+    # 대시보드 충돌 검사를 통과한 뒤에만 다른 탭에 쓴다.
+    print("\n키워드 캘린더 메타 채우기 (CPC/난이도/우선순위/예정일)...")
+    fill_keyword_meta(spreadsheet, dry_run=args.dry_run)
 
     # 2. 키워드 피라미드
     print("\n[2/4] 키워드 피라미드 업데이트 중...")

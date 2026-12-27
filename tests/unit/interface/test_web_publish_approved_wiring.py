@@ -933,3 +933,25 @@ def test_대시보드_수정은_보관본_없으면_편집기_전에_경고한�
     assert "AI 사진 미리 만들기" in result.message and "본문" in result.message
     warnings = [m for m, level in wire["notifier"].sent if level == "WARNING"]
     assert len(warnings) == 1 and "사진 올리기" in warnings[0]
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+@pytest.mark.parametrize("success", [True, False])
+def test_공개_글_사진_경고는_발행_성공_때만_보낸다(wire, automatic, success):
+    post = _post(2, "원고")
+    repo = InMemoryPostRepository([post])
+    wire["repo"] = repo
+    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    wire["photo_fail"] = (prompt, "사진 보관본 없음")
+    if not success:
+        wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
+    if automatic:
+        web_main._publish_approved()
+    else:
+        config = wire["config"]
+        profile = web_main.resolve_platform("naver", config)
+        photos = web_main._naver_photos(config, repo)
+        web_main._build_publisher(config, repo, profile, photos)(2)
+    assert (post.status == PostStatus.PUBLISHED) is success
+    alerts = [msg for msg, _ in wire["notifier"].sent if "공개 글을 확인" in msg]
+    assert len(alerts) == int(success)

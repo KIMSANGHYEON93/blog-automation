@@ -580,3 +580,45 @@ def test_수정_후_공개_사진이_일부만_남아도_경고한다(update_cal
     browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: b"jpeg")
     result = browser.update(post)
     assert result.success and any("사진 1장" in w and "2장" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("fault", ["corrupt", "unreadable", "empty", "no_font"])
+@pytest.mark.parametrize("skip", [False, True])
+def test_대표_보관본_오류는_생략한_경우만_발행한다(calls, tmp_path, monkeypatch, fault, skip):
+    from src.infrastructure.browser.naver import images
+    from src.infrastructure.browser.naver.photo_cache import PhotoCache
+
+    post = _post("도입" + "".join(f"\n## 제목{i}\n내용" for i in range(4)))
+    cache = PhotoCache(tmp_path)
+    cover = images.image_prompt(post.keyword, "", cover=True)
+    cache.store(cover, b"" if fault == "empty" else b"not-jpeg")
+    for i in range(4):
+        cache.store(images.image_prompt(post.keyword, f"제목{i}", cover=False), b"jpeg")
+    original = cache.load
+
+    def load(prompt):
+        if prompt == cover:
+            assert not skip
+            if fault == "unreadable":
+                raise PermissionError
+        return original(prompt)
+
+    monkeypatch.setattr(cache, "load", load)
+    def font(*args, **kwargs):
+        if fault == "no_font":
+            raise OSError
+        return object()
+
+    monkeypatch.setattr(images.ImageFont, "truetype", font)
+    adapter = NaverBrowserAdapter(
+        "blog", draft_only=False, image_fn=images.pollinations_image_fn(cache=cache),
+        thumbnail_fn=images.title_thumbnail,
+        omitted=lambda *a: frozenset({cover}) if skip else frozenset(),
+    )
+    result = adapter.publish(post)
+    assert result.success is skip
+    assert any(c[0] == "publish" for c in calls) is skip
+    if skip:
+        assert adapter.images_uploaded == 4
+    else:
+        assert "사진" in result.error

@@ -28,7 +28,9 @@ class _HeaderWarningFilter(logging.Filter):
         return True
 
 
-logging.getLogger("urllib3.connection").addFilter(_HeaderWarningFilter())
+# 헤더 파싱 위치는 urllib3 1.26에서 connectionpool, 2.x에서 connection이다.
+for _name in ("urllib3.connectionpool", "urllib3.connection"):
+    logging.getLogger(_name).addFilter(_HeaderWarningFilter())
 
 _BASE_URL = "https://gen.pollinations.ai/image"
 # 키 없는 대체 주소. 402만으로 잔액이나 한도 상태를 알 수 없다.

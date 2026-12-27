@@ -79,12 +79,13 @@ def title_thumbnail(
     처음엔 그림 전체를 어둡게 깔고 가운데에 제목을 얹었는데, 파스텔 그림이 탁해지고 밋밋했다
     (2026-09-28 실제 제목 3개로 확인). 글꼴이 없으면 배경을 그대로 쓴다.
     """
+    # 글꼴이 없어도 손상된 보관본이 편집기로 넘어가지 않게 먼저 디코딩한다.
+    art = Image.open(io.BytesIO(background)).convert("RGBA")
     try:
         ImageFont.truetype(font_path, 10, index=font_index)
     except OSError:
         logger.warning(f"썸네일 글꼴 없음({font_path}) — 제목 없이 사진만 씀")
         return background
-    art = Image.open(io.BytesIO(background)).convert("RGBA")
     width, height = art.size
     canvas = Image.new("RGBA", (width, height), (15, 23, 42, 255))  # 짙은 남색 판
 

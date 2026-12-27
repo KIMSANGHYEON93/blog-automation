@@ -155,7 +155,7 @@ class NaverBrowserAdapter(BrowserPort):
         title = content.title_or_fallback(post.keyword)
         try:
             # 확인한 사진을 그대로 붙인다. 편집 중 캐시 교체·삭제의 영향을 받지 않는다.
-            sections = list(self._sections(post, markdown, title))
+            sections = list(self._sections(post, markdown, title, revising=True))
             missing = [label for kind, label, data in sections if kind != "text" and not data]
             if missing:
                 return PublishResult.fail(
@@ -236,7 +236,9 @@ class NaverBrowserAdapter(BrowserPort):
         """대표 사진 → 도입부 → (소제목 → 사진 → 본문)… 순서로 커서 뒤에 이어 붙인다."""
         self._paste(self._sections(post, markdown, title))
 
-    def _sections(self, post: Post, markdown: str, title: str) -> Iterator[_Section]:
+    def _sections(
+        self, post: Post, markdown: str, title: str, *, revising: bool = False,
+    ) -> Iterator[_Section]:
         limit = self._ai_image_limit(post)
         omitted = self._omitted(post.row_index, post.keyword, markdown) if (
             limit and self._omitted
@@ -267,9 +269,15 @@ class NaverBrowserAdapter(BrowserPort):
                     continue
                 try:
                     image = self._image_fn(prompt)
+                    if image == b"":
+                        raise OSError("빈 사진 파일")
                     if image and cover and self._thumbnail_fn is not None:
                         image = self._thumbnail_fn(title, image, post.keyword)
                 except OSError:
+                    if not revising:
+                        raise editor.NaverEditorError(
+                            f"{label} 사진 보관본을 읽지 못해 발행을 중단했습니다.",
+                        ) from None
                     image = None
                 yield kind, label, image
 

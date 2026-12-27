@@ -237,7 +237,8 @@ def _build_publisher(  # type: ignore[no-untyped-def]
                 except Exception:
                     logger.exception("네이버 수동 발행 오류 알림 실패")
             raise
-        _record_photo_failures(prepare, row_index, failures)
+        if result.outcome is ManualPublishOutcome.PUBLISHED:
+            _record_photo_failures(prepare, row_index, failures)
         if profile.name == "naver":
             notify_login_failure(result, naver_notifier(config), dashboard_url(os.environ))
         logger.info(
@@ -591,7 +592,7 @@ def _publish_approved() -> int:
         quota=quota,  # 오늘 이미 발행했으면 사진 준비 전에 끝낸다
         lock=DirectoryPipelineLock(LOCK_DIR),  # 중복 보관은 같은 락 안에서 다시 읽고 쓴다(N1)
     ).execute()
-    if result is not None:
+    if result is not None and result.outcome is ManualPublishOutcome.PUBLISHED:
         _record_photo_failures(prepare, result.row_index, failures)
     if result is not None:
         logger.info(f"[naver] 자동 발행 결과: row={result.row_index} "

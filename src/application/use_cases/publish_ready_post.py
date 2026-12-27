@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 from typing import Protocol
 
-from src.application.services.photo_gate import PhotoGate
+from src.application.services.photo_gate import PhotoGate, PhotoStatus
 from src.application.use_cases.publish_selected_post import (
     LOGIN_FAILED,
     ManualPublishOutcome,
@@ -66,7 +66,9 @@ class SelectedPublisher(Protocol):
 class PhotoPreparer(Protocol):
     """PrepareAiPhotosUseCase — 다 만들면 PREPARED, 빠지면 FAILED. alert=False면 알리지 않는다."""
 
-    def execute(self, row_index: int, alert: bool = True) -> ManualPublishResult: ...
+    def execute(
+        self, row_index: int, *, alert: bool, expected: PhotoStatus,
+    ) -> ManualPublishResult: ...
 
 
 class PublishReadyPostUseCase:
@@ -174,45 +176,49 @@ class PublishReadyPostUseCase:
         """오래된 글부터 사진 게이트를 본다. 만들 수 있으면 만들어 보고, 통과한 첫 글을 준다."""
         prepares = 0
         # 처음 만드는 글을 일시 오류 재시도보다 먼저(같은 묶음 안에서는 오래된 행부터)
-        for post in sorted(candidates, key=lambda p: (self._is_retry(p), p.row_index)):
-            reasons = self._photo_reasons(post)
-            if reasons and self._should_prepare(post):
+        if self._photo_gate is None:
+            return next(iter(candidates), None)
+        # 정렬과 준비 결정에 같은 기록을 사용한다. 조회가 끝난 뒤의 결정을 덮지 않는다.
+        statuses = {p.row_index: self._photo_gate.status(p) for p in candidates}
+
+        def priority(post: Post) -> tuple[bool, int]:
+            return retryable_check(statuses[post.row_index].check), post.row_index
+
+        for post in sorted(candidates, key=priority):
+            status = statuses[post.row_index]
+            reasons = list(status.blockers)
+            if reasons and self._should_prepare(status):
                 if prepares >= MAX_PHOTO_PREPARES_PER_RUN:
                     logger.info(f"AI 사진 준비 상한({MAX_PHOTO_PREPARES_PER_RUN}건) 도달:"
                                 f" row={post.row_index} 다음 실행으로")
                     self._block(post, reasons, blocked)
                     continue
                 prepares += 1
-                if not self._prepare(post):  # 실패는 _prepare가 이미 1통 알렸다
+                if not self._prepare(post, status):  # 실패는 _prepare가 이미 1통 알렸다
                     logger.info(f"자동 발행 제외: row={post.row_index} — 사진 준비 실패")
                     continue
-                reasons = self._photo_reasons(post)
+                reasons = self._photo_gate.blockers(post)
+            elif not reasons and self._photo_gate.status(post) != status:
+                continue
             if not reasons:
                 return post
             self._block(post, reasons, blocked)
         return None
 
-    def _is_retry(self, post: Post) -> bool:
-        if self._photo_gate is None:
-            return False
-        status = self._photo_gate.status(post)
-        return status.prepared and retryable_check(status.check)
+    def _should_prepare(self, status: PhotoStatus) -> bool:
+        return self._photo_preparer is not None and (
+            not status.prepared or retryable_check(status.check)
+        )
 
-    def _should_prepare(self, post: Post) -> bool:
-        if self._photo_gate is None or self._photo_preparer is None:
-            return False
-        status = self._photo_gate.status(post)
-        return not status.prepared or retryable_check(status.check)
-
-    def _prepare(self, post: Post) -> bool:
+    def _prepare(self, post: Post, status: PhotoStatus) -> bool:
         logger.info(f"자동 발행 전 AI 사진 만들기: row={post.row_index}")
         try:
             result = self._photo_preparer.execute(  # type: ignore[union-attr]
-                post.row_index, alert=False,  # 알림은 아래 1통만(독립 리뷰 #5)
+                post.row_index, alert=False, expected=status,  # 알림은 아래 1통만(독립 리뷰 #5)
             )
-        except Exception as e:  # 한 글의 사진 오류로 그날 자동 발행 전체가 멈추지 않게
-            logger.exception(f"AI 사진 만들기 오류: row={post.row_index}")
-            result = ManualPublishResult.failed(post.row_index, f"사진 만들기 오류: {e}")
+        except Exception:  # 예외 원문에 요청 주소와 프롬프트가 포함될 수 있다.
+            logger.warning("AI 사진 만들기 오류: row=%s", post.row_index)
+            result = ManualPublishResult.failed(post.row_index, "사진 만들기 오류")
         if result.outcome is ManualPublishOutcome.PREPARED:
             return True
         self._send(
@@ -221,9 +227,6 @@ class PublishReadyPostUseCase:
             "WARNING",
         )
         return False
-
-    def _photo_reasons(self, post: Post) -> list[str]:
-        return self._photo_gate.blockers(post) if self._photo_gate is not None else []
 
     @staticmethod
     def _block(post: Post, reasons: list[str], blocked: list[tuple[Post, list[str]]]) -> None:

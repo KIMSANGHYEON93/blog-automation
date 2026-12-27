@@ -71,6 +71,7 @@ def test_모두_만들면_자동_발행_대상과_발행_버튼이_돌아온다(
     assert job.result.outcome.value == "prepared"
     page = ok.page()
     assert "자동 발행 대상" in page and 'action="/posts/2/publish"' in page
+    assert "보관한 사진을 재사용" in page
     assert "AI 사진 준비됨" in page
     assert "AI 사진 다시 만들기" in page and "빠진 사진 다시 시도" not in page
     assert "<script" not in page  # 빠진 자리가 없으면 스크립트도 싣지 않는다
@@ -190,3 +191,36 @@ class TestCsp:
         resp = failing.h.client.get("/static/copy.js")
         assert resp.status_code == 200
         assert "data-copy" in resp.get_data(as_text=True)
+
+
+def test_작업_중_현재_사진과_예상_시간을_보여준다(ok, monkeypatch):
+    from threading import Event
+
+    started, finish = Event(), Event()
+
+    def prepare(slot, guard=None):
+        started.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(ok.photos, "prepare", prepare)
+    job = ok.h.runner.submit(2, kind="photos")
+    try:
+        assert started.wait(5)
+        page = ok.page(f"/jobs/{job}")
+        assert "1장 중 1장째" in page and "약 5분" in page
+    finally:
+        finish.set()
+        ok.h.runner.wait(job, timeout=5)
+
+
+def test_수정대기에서도_사진_준비와_빠진_자리_업로드가_된다(failing):
+    from src.domain.value_objects.post_status import PostStatus
+
+    post = failing.h.repo.find_all()[0]
+    post.status = PostStatus.REVISION_PENDING
+    post.entry_id = "123"
+    assert "AI 사진 미리 만들기" in failing.page()
+    failing.prepare()
+    assert 'action="/posts/2/photos/gap/1"' in failing.page()
+    assert "자리에 사진을 넣었습니다" in _fill(failing).get_data(as_text=True)
+    assert post.status == PostStatus.REVISION_PENDING

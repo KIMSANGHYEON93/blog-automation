@@ -305,7 +305,7 @@ class _FakePreparer:
         self.fail = fail or {}
         self.calls: list[tuple[int, bool]] = []
 
-    def execute(self, row_index: int, alert: bool = True) -> ManualPublishResult:
+    def execute(self, row_index: int, alert: bool = True, expected=None) -> ManualPublishResult:
         self.calls.append((row_index, alert))
         if row_index in self.fail:
             self.gate.by_row[row_index] = _gaps(self.fail[row_index])

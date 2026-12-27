@@ -14,7 +14,10 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from src.infrastructure.browser.naver.photo_cache import PhotoCache
-from src.infrastructure.image.pollinations_adapter import ImageFetchError, fetch_image
+from src.infrastructure.image.pollinations_adapter import (
+    ImageFetchError,
+    fetch_image,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +79,13 @@ def title_thumbnail(
     처음엔 그림 전체를 어둡게 깔고 가운데에 제목을 얹었는데, 파스텔 그림이 탁해지고 밋밋했다
     (2026-09-28 실제 제목 3개로 확인). 글꼴이 없으면 배경을 그대로 쓴다.
     """
+    # 글꼴이 없어도 손상된 보관본이 편집기로 넘어가지 않게 먼저 디코딩한다.
+    art = Image.open(io.BytesIO(background)).convert("RGBA")
     try:
         ImageFont.truetype(font_path, 10, index=font_index)
     except OSError:
         logger.warning(f"썸네일 글꼴 없음({font_path}) — 제목 없이 사진만 씀")
         return background
-    art = Image.open(io.BytesIO(background)).convert("RGBA")
     width, height = art.size
     canvas = Image.new("RGBA", (width, height), (15, 23, 42, 255))  # 짙은 남색 판
 
@@ -201,7 +205,7 @@ def pollinations_fetch(api_key: str) -> Callable[[str], bytes]:
 
     def fetch(prompt: str) -> bytes:
         seed = int(hashlib.md5(prompt.encode()).hexdigest()[:8], 16) & 0x7FFFFFFF
-        raw, _ = fetch_image(prompt, api_key, seed)  # 키 계정 402면 무료 주소로 다시
+        raw, _ = fetch_image(prompt, api_key, seed, retry_free=True)
         data = reencode_jpeg(raw)
         if data is None:
             raise ImageFetchError("이미지 아님", "사진 생성 응답을 이미지로 읽지 못함")
@@ -211,31 +215,16 @@ def pollinations_fetch(api_key: str) -> Callable[[str], bytes]:
 
 
 def pollinations_image_fn(
-    api_key: str,
+    api_key: str = "",
     cache: PhotoCache | None = None,
     failures: list[tuple[str, str]] | None = None,
 ) -> ImageFn:
-    """발행용. 미리 만든 사진(cache)이 있으면 그것을 쓰고, 없으면 받아서 저장한다.
-
-    실패하면 그 자리는 비우고 발행을 계속한다 — 대신 (프롬프트, 오류 코드)를 failures에 남겨
-    호출부가 기록·알림한다(#20: 예전에는 경고 로그만 남기고 조용히 넘어갔다).
-    """
-    fetch_bytes = pollinations_fetch(api_key)
+    """발행 중에는 보관본만 사용한다. api_key는 기존 호출과의 호환용이다."""
 
     def fetch(prompt: str) -> bytes | None:
         cached = cache.load(prompt) if cache is not None else None
-        if cached is not None:
-            return cached
-        try:
-            data = fetch_bytes(prompt)
-        except Exception as e:
-            code = e.code if isinstance(e, ImageFetchError) else type(e).__name__
-            logger.warning(f"사진 생성 실패({code}) — 사진 없이 계속: {e}")
-            if failures is not None:
-                failures.append((prompt, code))
-            return None
-        if cache is not None:
-            cache.store(prompt, data)
-        return data
+        if cached is None and failures is not None:
+            failures.append((prompt, "사진 보관본 없음"))
+        return cached
 
     return fetch

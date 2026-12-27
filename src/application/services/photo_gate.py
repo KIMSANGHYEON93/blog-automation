@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from src.domain.entities.post import Post
 from src.domain.ports.ai_photo_port import AiPhotoPort
 from src.domain.ports.photo_check_port import PhotoCheckPort
-from src.domain.services.photo_check_policy import current_check, photo_blockers
+from src.domain.services.photo_check_policy import current_check, photo_blockers, plan_fingerprint
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
 
 
@@ -15,6 +15,9 @@ class PhotoStatus:
     slot_count: int  # 0이면 AI 사진을 넣지 않는 글(템빨 등)
     check: PhotoCheck | None  # 지금 계획에 맞는 기록만 — 낡았거나 없으면 None
     blockers: tuple[str, ...]
+    # 계획이 달라 무효인 기록과 처음부터 없는 기록도 구별해 변경을 감지한다.
+    stored: PhotoCheck | None = None
+    plan: str = ""
 
     @property
     def prepared(self) -> bool:
@@ -41,6 +44,7 @@ class PhotoGate:
         stored = self._checks.get(row_index) if slots else None
         return PhotoStatus(
             len(slots), current_check(slots, stored), tuple(photo_blockers(slots, stored)),
+            stored, plan_fingerprint(slots),
         )
 
     def status(self, post: Post) -> PhotoStatus:

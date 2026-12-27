@@ -8,7 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
-from typing import Callable
+from typing import Callable, Protocol
 
 from src.application.use_cases.publish_selected_post import ManualPublishResult
 
@@ -30,7 +30,14 @@ class PublishJob:
     started_at: datetime
     finished_at: datetime | None = None
     result: ManualPublishResult | None = None
+    progress: tuple[int, int] | None = None
     kind: str = "publish"  # publish | draft | generate | revise | login | photos
+
+
+class PhotoTask(Protocol):
+    def __call__(
+        self, row_index: int, *, progress: Callable[[int, int], None],
+    ) -> ManualPublishResult: ...
 
 
 class PublishJobRunner:
@@ -43,10 +50,11 @@ class PublishJobRunner:
         generate: Callable[[int], ManualPublishResult] | None = None,
         revise: Callable[[int], ManualPublishResult] | None = None,
         login: Callable[[int], ManualPublishResult] | None = None,
-        photos: Callable[[int], ManualPublishResult] | None = None,  # AI 사진 미리 만들기(#20)
+        photos: PhotoTask | None = None,  # AI 사진 미리 만들기(#20)
     ):
         tasks = {"publish": publish, "draft": draft, "generate": generate, "revise": revise,
-                 "login": login, "photos": photos}
+                 "login": login}
+        self._photos = photos
         self._tasks = {kind: task for kind, task in tasks.items() if task is not None}
         self._jobs: OrderedDict[str, PublishJob] = OrderedDict()
         self._events: dict[str, threading.Event] = {}
@@ -54,7 +62,7 @@ class PublishJobRunner:
         self._mutex = threading.Lock()
 
     def enabled(self, kind: str) -> bool:
-        return kind in self._tasks
+        return self._photos is not None if kind == "photos" else kind in self._tasks
 
     def submit(self, row_index: int, kind: str = "publish") -> str | None:
         """작업 시작. 이미 실행 중인 작업이 있으면 None."""
@@ -96,10 +104,21 @@ class PublishJobRunner:
 
     def _run(self, job: PublishJob) -> None:
         try:
-            result = self._tasks[job.kind](job.row_index)
+            if job.kind == "photos" and self._photos is not None:
+                def progress(number: int, total: int) -> None:
+                    with self._mutex:
+                        self._jobs[job.job_id] = replace(job, progress=(number, total))
+
+                result = self._photos(job.row_index, progress=progress)
+            else:
+                result = self._tasks[job.kind](job.row_index)
         except Exception as e:
-            logger.exception(f"수동 발행 작업 예외: row={job.row_index}")
-            result = ManualPublishResult.failed(job.row_index, f"{type(e).__name__}: {e}")
+            if job.kind == "photos":
+                logger.warning("사진 준비 오류: row=%s", job.row_index)
+                result = ManualPublishResult.failed(job.row_index, "사진 준비 오류")
+            else:
+                logger.exception(f"수동 발행 작업 예외: row={job.row_index}")
+                result = ManualPublishResult.failed(job.row_index, f"{type(e).__name__}: {e}")
         with self._mutex:
             self._jobs[job.job_id] = replace(
                 job, state=JobState.DONE, finished_at=datetime.now(), result=result,

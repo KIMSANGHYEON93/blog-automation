@@ -40,7 +40,7 @@ def photo_blockers(slots: Sequence[PhotoSlot], check: PhotoCheck | None) -> list
         return [NOT_PREPARED]
     if current.open_gaps:
         return [
-            f"AI 사진 {len(current.open_gaps)}장 빠짐 — 프롬프트를 복사해 만든 뒤 "
+            f"AI 사진 {len(current.open_gaps)}장 빠짐 — '빠진 사진 다시 시도' 후에도 비어 있으면 "
             f"'사진 올리기' 하거나 '{RESOLVED_WITHOUT_PHOTO}'을 누르세요",
         ]
     return []
@@ -51,7 +51,8 @@ def gap_alert(row_index: int, title: str, gaps: Sequence[PhotoGap]) -> str:
     codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
     return (
         f"[네이버 사진] {row_index}행 '{title}' AI 사진 {len(gaps)}장 빠짐 (오류 {codes})"
-        " — 대시보드 글 화면에서 프롬프트를 복사해 사진을 올리거나 '사진 없이 진행'을 누르세요"
+        " — 대시보드 글 화면에서 '빠진 사진 다시 시도' 후에도 비어 있으면 "
+        "사진을 올리거나 '사진 없이 진행'을 누르세요"
     )
 
 
@@ -67,8 +68,8 @@ def unexpected_gaps(
 
 
 # 다시 해 보면 될 수 있는 오류(#28): 시간 초과·연결 실패·서버 오류(5xx)·요청 과다(429).
-# 402(결제 필요)·이미지 아님 같은 오류는 다시 해도 같으므로 사람이 푼다
-_TRANSIENT_WORDS = frozenset({"시간 초과", "연결 실패"})
+# 기존 402·이미지 아님 같은 오류는 다시 해도 같으므로 사람이 푼다
+_TRANSIENT_WORDS = frozenset({"시간 초과", "연결 실패", "요청 간격"})
 
 
 def is_transient_photo_error(code: str) -> bool:

@@ -16,6 +16,9 @@
     {% if job.finished_at %}<dt>종료</dt><dd>{{ job.finished_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>{% endif %}
   </dl>
   {% if running %}
+    {% if job.kind == "photos" %}
+    <p>{% if job.progress %}{{ job.progress[1] }}장 중 {{ job.progress[0] }}장째 준비 중 · {% endif %}5장 기준 약 5분이 걸립니다. 재시도하면 더 길어질 수 있습니다.</p>
+    {% endif %}
     <p class="notice notice-info">{{ job_label }} 중입니다… 이 페이지는 {{ refresh_seconds }}초마다 새로고침됩니다.</p>
   {% else %}
     {% set outcome = job.result.outcome.value %}

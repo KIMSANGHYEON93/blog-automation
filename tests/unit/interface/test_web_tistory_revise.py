@@ -137,3 +137,28 @@ def test_티스토리_발행_글을_고쳐_저장하면_안내대로_수정_발�
     html = resp.get_data(as_text=True)
     assert "눌러야 블로그 글에 반영됩니다" in html
     assert 'action="/posts/4/revise"' in html and "발행할 수 없습니다" not in html
+
+
+def test_수정_CLI는_기존_티스토리_경로를_쓴다(monkeypatch, tmp_path):
+    import sys
+
+    from src.infrastructure.persistence.in_memory_repo import InMemoryPostRepository
+    from src.interface import cli
+    from tests.unit.application.test_revise_posts_usecase import make_revisable_post
+
+    post = make_revisable_post()
+    repo = InMemoryPostRepository([post])
+    browser = MockBrowserAdapter(update_url="https://example.tistory.com/100")
+    config = SimpleNamespace(
+        validate=lambda: None, site_profile_path="none", google_creds="", sheet_name="test",
+        kakao_id="", kakao_pw="", tistory_blog="test", headless=True, min_delay=0,
+        max_delay=0, naver_blog_url="", max_posts=1,
+    )
+    monkeypatch.setattr(sys, "argv", ["cli", "--revise"])
+    monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(cli.Config, "from_env", staticmethod(lambda: config))
+    monkeypatch.setattr(cli, "GoogleSheetsPostRepository", lambda **kw: repo)
+    monkeypatch.setattr(cli, "_build_notification", lambda: None)
+    monkeypatch.setattr(cli, "SeleniumBrowserAdapter", lambda **kw: browser)
+    cli._main_inner()
+    assert browser.updated_posts == [post] and post.status == PostStatus.PUBLISHED

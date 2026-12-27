@@ -36,3 +36,7 @@ backups/
 
 # --generate-sitemap 출력(SITEMAP_OUTPUT 기본값) — 생성물이라 추적하지 않음
 sitemap.xml
+
+# 키 없는 Pollinations 요청 간격 (같은 설치의 프로세스가 공유)
+.pollinations-free.last
+.pollinations-free.lock

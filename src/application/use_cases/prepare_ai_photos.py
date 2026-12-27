@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 
-from src.application.services.photo_gate import PhotoGate
+from src.application.services.photo_gate import PhotoGate, PhotoStatus
 from src.application.use_cases.publish_selected_post import (
     ManualPublishOutcome,
     ManualPublishResult,
@@ -28,6 +29,7 @@ from src.domain.services.photo_check_policy import (
     unexpected_gaps,
 )
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
+from src.domain.value_objects.post_status import PostStatus
 
 logger = logging.getLogger(__name__)
 
@@ -60,26 +62,53 @@ class PrepareAiPhotosUseCase:
         self._dashboard_url = dashboard_url
         self._clock = clock
 
-    def execute(self, row_index: int, alert: bool = True) -> ManualPublishResult:
+    def execute(
+        self, row_index: int, alert: bool = True,
+        progress: Callable[[int, int], None] | None = None,
+        *, expected: PhotoStatus | None = None,
+    ) -> ManualPublishResult:
         """alert=False: 빠짐 알림은 부른 쪽(11:00 자동 발행)이 보낸다 — 2통 방지(#28)."""
+        original = expected.stored if expected is not None else self._checks.get(row_index)
+        changed = ManualPublishResult.rejected(
+            row_index, "준비 중 사진 점검 내용이 바뀌어 작업을 멈췄습니다. 최신 결정을 유지합니다.",
+        )
+
         post = self._find(row_index)
         if post is None:
             return ManualPublishResult.rejected(row_index, f"{row_index}행 게시물을 찾을 수 없음")
         slots = self._gate.slots(post)
+        plan = plan_fingerprint(slots)
+        if expected is not None and expected.plan != plan:
+            return changed
+        if self._checks.get(row_index) != original:
+            return changed
         if not slots:
             return ManualPublishResult(
                 ManualPublishOutcome.PREPARED, row_index,
                 "이 글은 AI 사진을 넣지 않습니다(템빨 유형) — 만들 사진이 없습니다",
             )
+
+        def guard() -> AbstractContextManager[bool]:
+            return self._checks.guard(row_index, original)
+
         gaps = []
-        for slot in slots:
-            code = self._photos.prepare(slot)
+        for number, slot in enumerate(slots, 1):
+            if progress is not None:
+                progress(number, len(slots))
+            code = self._photos.prepare(slot, guard=guard)
+            if self._checks.get(row_index) != original:
+                return changed
             if code:
                 gaps.append(PhotoGap(slot.heading, slot.prompt, code))
-        plan = plan_fingerprint(slots)
-        saved = self._save(row_index, PhotoCheck(
-            plan, tuple(gaps), self._now(), attempts=self._attempts(row_index, plan, gaps),
-        ))
+        latest = self._find(row_index)
+        if latest is None or plan_fingerprint(self._gate.slots(latest)) != plan:
+            return changed
+        with guard() as unchanged:
+            if not unchanged:
+                return changed
+            saved = self._save(row_index, PhotoCheck(
+                plan, tuple(gaps), self._now(), attempts=self._attempts(original, plan, gaps),
+            ))
         if not gaps and not saved:
             return ManualPublishResult.failed(
                 row_index,
@@ -91,7 +120,7 @@ class PrepareAiPhotosUseCase:
             return ManualPublishResult(
                 ManualPublishOutcome.PREPARED, row_index,
                 f"AI 사진 {len(slots)}장을 미리 만들었습니다 — "
-                "이제 발행할 수 있습니다(11:00 자동 발행 대상)",
+                "글 화면에서 발행 또는 수정 발행을 진행하세요.",
             )
         if alert:
             self._alert(post, gaps)
@@ -100,7 +129,8 @@ class PrepareAiPhotosUseCase:
             row_index,
             f"AI 사진 {len(slots) - len(gaps)}/{len(slots)}장 준비, "
             f"{len(gaps)}장 빠짐(오류 {codes})"
-            " — 글 화면에서 프롬프트를 복사해 사진을 올리거나 '사진 없이 진행'을 누르세요",
+            " — 글 화면에서 '빠진 사진 다시 시도' 후에도 비어 있으면 "
+            "사진을 올리거나 '사진 없이 진행'을 누르세요",
         )
 
     def resolve(self, row_index: int, how: str) -> bool:
@@ -108,7 +138,10 @@ class PrepareAiPhotosUseCase:
         check = self._checks.get(row_index)
         if check is None or not check.open_gaps:
             return False
-        self._checks.save(row_index, check.resolve(how))
+        with self._checks.guard(row_index, check) as unchanged:
+            if not unchanged:
+                return False
+            self._checks.save(row_index, check.resolve(how))
         logger.info(f"AI 사진 빠짐 해제: row={row_index} ({how})")
         return True
 
@@ -118,53 +151,67 @@ class PrepareAiPhotosUseCase:
         사진은 그 자리 프롬프트로 보관해 발행 때 AI 사진 대신 그 소제목 아래에 붙는다.
         본문은 바꾸지 않는다 — 재검증(검수 승인)이 다시 걸리지 않게.
         """
+        previous = self._checks.get(row_index)
         post = self._find(row_index)
-        current = current_check(self._gate.slots(post), self._checks.get(row_index)) \
+        current = current_check(self._gate.slots(post), previous) \
             if post is not None else None
         gaps = current.open_gaps if current is not None else ()
         if not 1 <= number <= len(gaps):
             return GapFillResult(False, "사진을 넣을 빈 자리가 없습니다 — 화면을 새로 고쳐 주세요")
         gap = gaps[number - 1]
-        if not self._photos.accept_upload(gap.prompt, data):
-            return GapFillResult(False, "사진 파일(JPEG·PNG)만 올릴 수 있습니다",
-                                 len(gaps))
-        filled = current.fill(gap.prompt)  # type: ignore[union-attr]
-        if not self._save(row_index, filled):
-            return GapFillResult(False, "사진은 저장했지만 점검 기록을 저장하지 못했습니다 — "
-                                 "다시 올려 주세요", len(gaps))
+        with self._checks.guard(row_index, current) as unchanged:
+            if not unchanged:
+                return GapFillResult(False, "사진 자리가 변경됐습니다. 화면을 새로 고쳐 주세요")
+            if not self._photos.accept_upload(gap.prompt, data):
+                return GapFillResult(False, "사진 파일(JPEG·PNG)만 올릴 수 있습니다",
+                                     len(gaps))
+            filled = current.fill(gap.prompt)  # type: ignore[union-attr]
+            if not self._save(row_index, filled):
+                return GapFillResult(False, "사진은 저장했지만 점검 기록을 저장하지 못했습니다 — "
+                                     "다시 올려 주세요", len(gaps))
         where = gap.heading or "대표 사진"
         logger.info(f"빈 자리 사진 올림: row={row_index} [{where}] 남은 {len(filled.open_gaps)}")
         return GapFillResult(True, f"'{where}' 자리에 사진을 넣었습니다", len(filled.open_gaps))
 
     def record_publish_failures(
-        self, row_index: int, failures: Sequence[tuple[str, str]],
+        self, row_index: int, failures: Sequence[tuple[str, str]], *, attempt: Post | None = None,
     ) -> None:
         """발행 중 만들지 못한 사진(프롬프트, 오류 코드). 받아들이지 않은 것만 기록·알린다."""
         if not failures:
             return
-        post = self._find(row_index)
+        previous = self._checks.get(row_index)
+        try:
+            post = self._find(row_index) or attempt
+        except Exception:
+            logger.warning("사진 누락 기록용 시트 조회 실패: row=%s", row_index)
+            post = attempt
         if post is None:
             logger.warning(f"발행 사진 실패 기록 대상 글 없음: row={row_index}")
             return
         slots = self._gate.slots(post)
-        previous = self._checks.get(row_index)
         new = unexpected_gaps(previous, slots, [_gap(slots, *f) for f in failures])
         if not new:
             return
         kept = current_check(slots, previous)
         known = list(kept.open_gaps) if kept else []
         merged = known + [gap for gap in new if gap.prompt not in {k.prompt for k in known}]
-        self._save(row_index, PhotoCheck(plan_fingerprint(slots), tuple(merged), self._now()))
-        self._alert(post, new)  # 기록을 못 남겨도 알림은 보낸다(qa ③)
-
-    def _attempts(self, row_index: int, plan: str, gaps: Sequence[PhotoGap]) -> int:
-        """같은 계획으로 또 빠지면 시도 횟수를 늘린다. 다 되거나 계획이 바뀌면 1(#28 N4)."""
-        if not gaps:
-            return 1
+        updated = PhotoCheck(plan_fingerprint(slots), tuple(merged), self._now())
         try:
-            previous = self._checks.get(row_index)
-        except Exception:
-            logger.exception(f"사진 점검 기록 읽기 실패: row={row_index}")
+            with self._checks.guard(row_index, previous) as unchanged:
+                if not unchanged:
+                    # 재준비된 보관본은 이미 발행한 본문의 누락을 해결하지 못한다.
+                    new = unexpected_gaps(self._checks.get(row_index), slots, new)
+                elif not (kept and kept.resolved):
+                    self._save(row_index, updated)
+        except OSError:
+            logger.warning("사진 점검 잠금 또는 기록 실패: row=%s", row_index)
+        if new:
+            self._alert(post, new, attempt=attempt or post)
+
+    @staticmethod
+    def _attempts(previous: PhotoCheck | None, plan: str, gaps: Sequence[PhotoGap]) -> int:
+        """잠금 안에서 일치가 확인된 준비 전 기록을 기준으로 계산한다."""
+        if not gaps:
             return 1
         if previous is None or previous.plan_fingerprint != plan or not previous.open_gaps:
             return 1
@@ -179,9 +226,22 @@ class PrepareAiPhotosUseCase:
             return False
         return True
 
-    def _alert(self, post: Post, gaps: Sequence[PhotoGap]) -> None:
+    def _alert(self, post: Post, gaps: Sequence[PhotoGap], *, attempt: Post | None = None) -> None:
         title = post.content.title_or_fallback(post.keyword) if post.content else post.keyword
-        text = gap_alert(post.row_index, title, gaps)
+        if attempt is not None:
+            if attempt.status == PostStatus.PUBLISHED:
+                action = "공개 글을 확인하고 사진을 준비한 뒤 수정 발행하세요."
+            elif attempt.is_publish_unconfirmed() or attempt.status == PostStatus.PUBLISHING:
+                action = "발행 여부를 먼저 확인하세요. 확인 전에는 다시 발행하지 마세요."
+            else:
+                action = "블로그에서 발행 여부를 확인한 뒤 글이 없을 때만 다시 시도하세요."
+            codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
+            text = (
+                f"[네이버 사진] {post.row_index}행 '{title}' 발행 중 AI 사진 {len(gaps)}장 빠짐 "
+                f"(오류 {codes}). {action}"
+            )
+        else:
+            text = gap_alert(post.row_index, title, gaps)
         if self._dashboard_url:
             text += f"\n{self._dashboard_url}"
         logger.warning(text)

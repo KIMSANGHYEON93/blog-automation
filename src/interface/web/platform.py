@@ -30,12 +30,17 @@ from src.infrastructure.browser.naver.adapter import (
     DEFAULT_PROFILE_DIR,
     NaverBrowserAdapter,
 )
+from src.infrastructure.browser.naver.ai_photos import omitted_prompts
 from src.infrastructure.browser.naver.images import pollinations_image_fn, title_thumbnail
 from src.infrastructure.browser.naver.photo_cache import DEFAULT_AI_PHOTO_DIR, PhotoCache
 from src.infrastructure.browser.selenium_adapter import SeleniumBrowserAdapter
 from src.infrastructure.config import Config
 from src.infrastructure.notification.null_adapter import NullNotificationAdapter
 from src.infrastructure.notification.telegram_adapter import TelegramNotificationAdapter
+from src.infrastructure.persistence.json_photo_checks import (
+    DEFAULT_PHOTO_CHECKS_PATH,
+    JsonPhotoCheckStore,
+)
 
 NAVER_DAILY_LIMIT = 1
 # 네이버 자동 발행 시각(#16 → #28 승인 없음).
@@ -83,7 +88,7 @@ def make_browser(
     """1건 수동 발행용 브라우저 — 다음 발행 대기 없음. draft_only는 임시저장 시험(네이버).
 
     네이버 AI 사진은 대시보드에서 미리 만든 것(uploads/naver/ai)을 먼저 쓴다(#20).
-    photo_failures: 발행 중 만들지 못한 사진(프롬프트, 오류 코드)을 받을 목록.
+    photo_failures: 발행 중 보관본을 찾지 못한 사진(프롬프트, 오류 코드)을 받을 목록.
     """
     if profile.name == "naver":
         return NaverBrowserAdapter(
@@ -93,8 +98,10 @@ def make_browser(
             min_delay=0,
             max_delay=0,
             screenshot_dir=str(project_root / "logs" / "naver"),
+            omitted=partial(omitted_prompts, JsonPhotoCheckStore(
+                project_root / DEFAULT_PHOTO_CHECKS_PATH,
+            )),
             image_fn=pollinations_image_fn(
-                os.getenv("POLLINATIONS_API_KEY", ""),
                 cache=PhotoCache(project_root / DEFAULT_AI_PHOTO_DIR),
                 failures=photo_failures,
             ),

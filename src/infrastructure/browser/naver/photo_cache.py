@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import tempfile
@@ -26,7 +27,7 @@ class PhotoCache:
         path = self.path(prompt)
         return path.read_bytes() if path.is_file() else None
 
-    def store(self, prompt: str, data: bytes) -> None:
+    def store(self, prompt: str, data: bytes, *, only_if_missing: bool = False) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
         path = self.path(prompt)
         # 임시 파일 이름은 매번 새로 — 허브와 11:00 발행이 같은 사진을 함께 써도 엉키지 않게
@@ -34,7 +35,13 @@ class PhotoCache:
         try:
             with os.fdopen(fd, "wb") as out:
                 out.write(data)
-            os.replace(temp, path)  # 발행이 반쯤 쓴 파일을 읽지 않게
+            if only_if_missing:
+                # 다른 행에서도 같은 프롬프트를 쓸 수 있다. 생성본은 기존 파일을 교체하지 않는다.
+                with contextlib.suppress(FileExistsError):
+                    os.link(temp, path)
+                Path(temp).unlink()
+            else:
+                os.replace(temp, path)
         except BaseException:
             Path(temp).unlink(missing_ok=True)
             raise

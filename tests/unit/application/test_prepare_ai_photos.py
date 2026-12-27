@@ -44,7 +44,7 @@ class FakePhotos(AiPhotoPort):
             PhotoSlot(h, f"{keyword} - {h}") for h in headings
         ]
 
-    def prepare(self, slot):
+    def prepare(self, slot, guard=None):
         self.prepared.append(slot.prompt)
         return self.failing.get(slot.prompt, "")
 
@@ -368,3 +368,90 @@ class TestFillGap:
             w.repo, PhotoGate(w.photos, w.checks), w.photos, w.checks, w.notifier,
         )
         assert not w.use_case.fill_gap(2, 1, b"a").ok
+
+
+def test_자리_시작_전에_진행_상황을_알린다():
+    w = World()
+    seen = []
+    w.use_case.execute(2, progress=lambda n, total: seen.append((n, total, len(w.photos.prepared))))
+    assert seen == [(1, 3, 0), (2, 3, 1), (3, 3, 2)]
+
+
+def test_준비_도중_바뀐_계획의_기록은_보존한다():
+    w = World()
+    newer = PhotoCheck("다른 계획")
+
+    def change(number, total):
+        w.checks.save(2, newer)
+
+    result = w.use_case.execute(2, progress=change)
+    assert w.checks.get(2) == newer
+    assert result.outcome is not ManualPublishOutcome.PREPARED
+
+
+def test_다른_행의_생략은_현재_행에_적용하지_않는다():
+    w = World()
+    other = PhotoCheck("다른 행", resolved="사진 없이 진행")
+    w.use_case.execute(2, progress=lambda n, t: w.checks.save(3, other))
+    assert not w.checks.get(2).resolved
+    assert w.checks.get(3) == other
+
+
+def test_준비_중_원고의_사진_계획이_바뀌면_기록하지_않는다():
+    w = World()
+
+    def change(number, total):
+        w.post().content = PostContent(title="교체", body_markdown="## 다른 제목")
+
+    result = w.use_case.execute(2, progress=change)
+    assert result.outcome is ManualPublishOutcome.REJECTED
+    assert w.checks.get(2) is None
+
+
+def test_발행_실패_병합_중_생략_결정을_덮지_않는다(monkeypatch):
+    w = World(failing={"AI 보안 cover": "503"})
+    w.use_case.execute(2, alert=False)
+    now = w.use_case._now
+
+    def decide():
+        assert w.use_case.resolve(2, "사진 없이 진행")
+        return now()
+
+    monkeypatch.setattr(w.use_case, "_now", decide)
+    w.use_case.record_publish_failures(2, [("AI 보안 cover", "500")])
+    assert w.checks.get(2).resolved == "사진 없이 진행"
+    assert not w.notifier.sent
+
+
+def test_준비_결정_후_계획이_바뀌면_생성_전_중단한다():
+    w = World()
+    expected = w.gate.status(w.post())
+    w.post().content = PostContent(title="교체", body_markdown="## 변경")
+    assert w.use_case.execute(2, expected=expected).outcome is ManualPublishOutcome.REJECTED
+    assert not w.photos.prepared
+
+
+def test_다른_자리의_새_실패를_알리되_앞선_생략은_보존한다():
+    w = World(failing={"AI 보안 cover": "503"})
+    w.use_case.execute(2, alert=False)
+    assert w.use_case.resolve(2, "사진 없이 진행")
+    before = w.checks.get(2)
+    w.use_case.record_publish_failures(2, [("AI 보안 - 설치", "500")])
+    assert w.checks.get(2) == before
+    assert len(w.notifier.sent) == 1
+
+
+def test_조회_중_재준비해도_이미_발행된_사진_누락은_알린다(monkeypatch):
+    w = World()
+    w.use_case.execute(2)
+    latest = PhotoCheck(w.checks.get(2).plan_fingerprint, checked_at="새 기록")
+    find = w.use_case._find
+
+    def refresh(row):
+        w.checks.save(row, latest)
+        return find(row)
+
+    monkeypatch.setattr(w.use_case, "_find", refresh)
+    w.use_case.record_publish_failures(2, [("AI 보안 cover", "사진 보관본 없음")])
+    assert w.checks.get(2) == latest
+    assert len(w.notifier.sent) == 1 and w.notifier.sent[0][1] == "WARNING"

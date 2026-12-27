@@ -44,3 +44,9 @@ def test_일시_오류도_시도_상한에_닿으면_다시_만들지_않는다(
     """재리뷰 N4: 고정 5xx면 같은 글을 매일 다시 만들며 뒤 글이 기회를 못 얻었다."""
     assert retryable_check(_check("503", attempts=MAX_PHOTO_ATTEMPTS - 1))
     assert not retryable_check(_check("503", attempts=MAX_PHOTO_ATTEMPTS))
+
+
+def test_무료_주소_요청_간격만_일시_오류():
+    assert retryable_check(_check("요청 간격", attempts=2))
+    assert not retryable_check(_check("요청 간격", attempts=3))
+    assert not retryable_check(_check("요청 간격", "402"))

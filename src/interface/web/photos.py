@@ -1,7 +1,7 @@
 """네이버 글 화면 'AI 사진'(#20) — 미리 만들기, 빠진 자리 프롬프트 복사·자리별 사진 올리기,
 '사진 없이 진행'.
 
-미리 만들기는 작업 실행기(kind 'photos')로 돌린다 — 사진 5장에 1~2분이라 요청 안에서 하지 않는다.
+미리 만들기는 작업 실행기(kind 'photos')로 돌린다 — 사진 5장에 약 5분이 걸린다.
 CSRF는 app의 before_request가 모든 POST에 검사한다. 복사 버튼은 static/copy.js(CSP script-src
 'self') — 스크립트가 없어도 프롬프트 칸은 읽기 전용 글상자라 길게 눌러 복사할 수 있다.
 """
@@ -68,7 +68,7 @@ def register_photo_routes(
             abort(404)
         if desk.resolve_without_photo(row_index):
             flash("빠진 사진 없이 진행합니다 — 그 자리는 비운 채 발행됩니다. "
-                  "이제 발행할 수 있습니다(자동 발행 대상).", "success")
+                  "발행 또는 수정 발행을 진행하세요.", "success")
         else:
             flash("해제할 빠진 사진이 없습니다.", "info")
         return redirect(url_for("post_detail", row_index=row_index))
@@ -85,6 +85,5 @@ def register_photo_routes(
         elif result.remaining:
             flash(f"{result.message}. 빈 자리가 {result.remaining}곳 남았습니다.", "success")
         else:
-            flash(f"{result.message}. 빈 자리를 모두 채웠습니다 — 이제 발행할 수 있습니다"
-                  "(자동 발행 대상).", "success")
+            flash(f"{result.message}. 빈 자리를 모두 채웠습니다.", "success")
         return redirect(url_for("post_detail", row_index=row_index))

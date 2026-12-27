@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 
-from src.domain.ports.ai_photo_port import AiPhotoPort
+from src.domain.ports.ai_photo_port import AiPhotoPort, SaveGuard
+from src.domain.ports.photo_check_port import PhotoCheckPort
+from src.domain.services.photo_check_policy import RESOLVED_WITHOUT_PHOTO, current_check
 from src.domain.value_objects.photo_check import PhotoSlot
 from src.infrastructure.browser.naver.adapter import MAX_IMAGES
 from src.infrastructure.browser.naver.content import layout_blocks
 from src.infrastructure.browser.naver.images import image_prompt, normalize_upload
 from src.infrastructure.browser.naver.photo_cache import PhotoCache
-from src.infrastructure.image.pollinations_adapter import ImageFetchError
+from src.infrastructure.image.pollinations_adapter import safe_photo_error
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,18 @@ def plan_ai_photos(keyword: str, markdown: str, allows_ai_photos: bool) -> list[
     return slots
 
 
+def omitted_prompts(
+    checks: PhotoCheckPort, row: int, keyword: str, markdown: str,
+) -> frozenset[str]:
+    """발행 직전 같은 행과 같은 사진 계획에서 명시적으로 생략한 자리만 제외한다."""
+    check = checks.get(row)
+    if check is None or check.resolved != RESOLVED_WITHOUT_PHOTO:
+        return frozenset()
+    if current_check(plan_ai_photos(keyword, markdown, True), check) is None:
+        return frozenset()
+    return frozenset(gap.prompt for gap in check.gaps)
+
+
 class NaverAiPhotos(AiPhotoPort):
     def __init__(self, fetch: Callable[[str], bytes], cache: PhotoCache):
         self._fetch = fetch  # 실패는 ImageFetchError(오류 코드)
@@ -42,15 +57,18 @@ class NaverAiPhotos(AiPhotoPort):
     def plan(self, keyword: str, markdown: str, allows_ai_photos: bool) -> list[PhotoSlot]:
         return plan_ai_photos(keyword, markdown, allows_ai_photos)
 
-    def prepare(self, slot: PhotoSlot) -> str:
+    def prepare(self, slot: PhotoSlot, guard: SaveGuard | None = None) -> str:
         if self._cache.load(slot.prompt) is not None:
             return ""
         try:
             data = self._fetch(slot.prompt)
-        except ImageFetchError as e:
-            logger.warning(f"AI 사진 미리 만들기 실패({e.code}) [{slot.heading or '대표'}]: {e}")
-            return e.code
-        self._cache.store(slot.prompt, data)
+        except Exception as exc:
+            code = safe_photo_error(exc)
+            logger.warning("AI 사진 미리 만들기 실패(%s)", code)
+            return code
+        with guard() if guard else nullcontext(True) as unchanged:
+            if unchanged:
+                self._cache.store(slot.prompt, data, only_if_missing=True)
         return ""
 
     def accept_upload(self, prompt: str, data: bytes) -> bool:

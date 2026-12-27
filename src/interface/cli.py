@@ -562,7 +562,7 @@ def _set_thumbnails(
         sheet_name=config.sheet_name,
     )
 
-    # 이미지 생성 어댑터 선택: OPENAI_API_KEY 있으면 DALL-E, 없으면 Pollinations(무료)
+    # 이미지 생성 어댑터 선택: OPENAI_API_KEY 있으면 DALL-E, 없으면 Pollinations
     openai_key = os.getenv("OPENAI_API_KEY", "")
     image_gen: ImageGenerationPort
     if openai_key:
@@ -573,7 +573,7 @@ def _set_thumbnails(
         from src.infrastructure.image.pollinations_adapter import PollinationsAdapter
         pollinations_key = os.getenv("POLLINATIONS_API_KEY", "")
         image_gen = PollinationsAdapter(api_key=pollinations_key)
-        logger.info("이미지 생성: Pollinations (무료) 사용")
+        logger.info("이미지 생성: Pollinations 사용")
 
     credentials = Credentials(
         kakao_id=config.kakao_id,

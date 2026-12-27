@@ -22,6 +22,11 @@ from tests.unit.infrastructure.test_naver_adapter import _post, calls  # noqa: F
 BODY = "도입\n\n## 설치 방법\n\n본문 1\n\n## 요금\n\n<!-- 사진: a laptop on a desk -->\n본문 2"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_interval(monkeypatch, tmp_path):
+    monkeypatch.setattr(pa, "FREE_INTERVAL", pa.FreeImageInterval(tmp_path / "interval"))
+
+
 def _jpeg() -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (8, 8), "red").save(out, "JPEG")
@@ -87,27 +92,18 @@ class TestImageFn:
         monkeypatch.setattr(images, "fetch_image", _boom)
         assert images.pollinations_image_fn("", cache=cache)("p") == b"cached"
 
-    def test_받은_사진은_저장한다(self, tmp_path, monkeypatch):
-        cache = PhotoCache(tmp_path)
-        monkeypatch.setattr(images, "fetch_image", lambda p, k, s: (_jpeg(), "u"))
-        assert images.pollinations_image_fn("", cache=cache)("p") is not None
-        assert cache.load("p") is not None
+    def test_보관본이_없어도_발행은_기다리거나_요청하지_않는다(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(images, "fetch_image", _boom)
+        monkeypatch.setattr(pa.FREE_INTERVAL, "acquire", _boom)
+        failures = []
+        assert images.pollinations_image_fn("k", PhotoCache(tmp_path), failures)("p") is None
+        assert failures == [("p", "사진 보관본 없음")]
 
-    def test_실패는_프롬프트와_오류_코드로_남고_None(self, monkeypatch):
-        failures: list[tuple[str, str]] = []
-
-        def fail(prompt, key, seed):
-            raise ImageFetchError("402", "Pollinations 402")
-
-        monkeypatch.setattr(images, "fetch_image", fail)
-        assert images.pollinations_image_fn("", failures=failures)("p") is None
-        assert failures == [("p", "402")]
-
-    def test_이미지가_아닌_응답도_실패로_남는다(self, monkeypatch):
-        failures: list[tuple[str, str]] = []
-        monkeypatch.setattr(images, "fetch_image", lambda p, k, s: (b"not image", "u"))
-        assert images.pollinations_image_fn("", failures=failures)("p") is None
-        assert failures == [("p", "이미지 아님")]
+    def test_미리_만들기에서_이미지_아닌_응답은_거부한다(self, monkeypatch):
+        monkeypatch.setattr(images, "fetch_image", lambda *a, **kw: (b"not image", "u"))
+        with pytest.raises(ImageFetchError) as error:
+            images.pollinations_fetch("")("p")
+        assert error.value.code == "이미지 아님"
 
 
 def _boom(*args, **kwargs):
@@ -155,8 +151,8 @@ class TestFetchErrorCodes:
         assert isinstance(e.value, RuntimeError)  # 기존 호출부(except RuntimeError) 호환
         return e.value.code
 
-    def test_무료_주소도_402면_402(self, monkeypatch):
-        assert self._code(monkeypatch, lambda *a, **k: self._Resp(402)) == "402"
+    def test_무료_주소도_402면_요청_간격(self, monkeypatch):
+        assert self._code(monkeypatch, lambda *a, **k: self._Resp(402)) == "요청 간격"
 
     def test_시간_초과(self, monkeypatch):
         def get(*a, **k):
@@ -279,3 +275,39 @@ class TestAcceptUpload:
         photos, cache = self._photos(tmp_path)
         assert not photos.accept_upload("p1", b"not an image")
         assert cache.load("p1") is None
+
+
+@pytest.mark.parametrize("kind", ["header", "exception", "code"])
+def test_사진_오류에는_안전한_코드만_남는다(kind, monkeypatch, tmp_path, caplog):
+    secret = "marker-header marker-error https://example.invalid/marker-url marker-key marker-body"
+
+    def broken(*args, **kwargs):
+        if kind == "header":
+            return TestFetchErrorCodes._Resp(200, b"bad", "text/html; " + secret)
+        if kind == "code":
+            raise ImageFetchError(secret, secret)
+        raise ValueError(secret)
+
+    if kind == "code":
+        monkeypatch.setattr(images, "fetch_image", broken)
+    else:
+        monkeypatch.setattr(pa.requests, "get", broken)
+    slot = PhotoSlot("marker-heading", "marker-prompt")
+    failures = []
+    assert images.pollinations_image_fn("marker-key", failures=failures)(slot.prompt) is None
+    photos = NaverAiPhotos(images.pollinations_fetch("marker-key"), PhotoCache(tmp_path))
+    code = photos.prepare(slot)
+    assert "marker-" not in caplog.text
+    assert failures[0][1] == "사진 보관본 없음"
+    assert code == ("이미지 아님" if kind == "header" else "사진 요청 오류")
+
+
+def test_다른_행에서_같은_사진을_올린_경우도_생성본으로_덮지_않는다(tmp_path):
+    cache = PhotoCache(tmp_path)
+
+    def fetch(prompt):
+        PhotoCache(tmp_path).store(prompt, b"user")
+        return b"generated"
+
+    assert NaverAiPhotos(fetch, cache).prepare(PhotoSlot("", "same")) == ""
+    assert cache.load("same") == b"user"

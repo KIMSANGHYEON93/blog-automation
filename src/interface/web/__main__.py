@@ -52,6 +52,7 @@ from src.infrastructure.browser.naver.adapter import (
     DEFAULT_PHOTO_DIR,
     DRAFT_ONLY_MESSAGE,
     MAX_IMAGES,
+    REVISION_PHOTO_WARNING,
 )
 from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos
 from src.infrastructure.browser.naver.doc_capture import capture_official_docs
@@ -331,7 +332,13 @@ def _build_reviser(  # type: ignore[no-untyped-def]
         logger.info(f"[{profile.name}] 수정 발행 시작: row={row_index}")
         result = use_case.execute(row_index)
         if profile.name == "naver":
-            notify_login_failure(result, naver_notifier(config), dashboard_url(os.environ))
+            notifier = naver_notifier(config)
+            notify_login_failure(result, notifier, dashboard_url(os.environ))
+            if REVISION_PHOTO_WARNING in result.message:
+                try:
+                    notifier.send(f"[네이버] {row_index}행 {result.message}", "WARNING")
+                except Exception:
+                    logger.warning("수정 사진 점검 알림 전송 실패: row=%s", row_index)
         logger.info(
             f"[{profile.name}] 수정 발행 결과: row={row_index} "
             f"{result.outcome.value} — {result.message}"

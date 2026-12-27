@@ -31,7 +31,14 @@ _VERSION = 1
 class JsonPhotoCheckStore(PhotoCheckPort):
     def __init__(self, path: str | Path):
         self._path = Path(path)
-        self._lock = threading.Lock()  # 대시보드는 요청마다 스레드 — 읽고 고쳐 쓰는 사이를 막는다
+        self._lock = threading.RLock()  # 대시보드는 요청마다 스레드 — 읽고 고쳐 쓰는 사이를 막는다
+
+        self._guarded = False
+
+    @contextmanager
+    def guard(self, row_index: int, expected: PhotoCheck | None) -> Iterator[bool]:
+        with self._lock, self._file_lock():
+            yield self.get(row_index) == expected
 
     def get(self, row_index: int) -> PhotoCheck | None:
         with self._lock:
@@ -47,13 +54,19 @@ class JsonPhotoCheckStore(PhotoCheckPort):
     @contextmanager
     def _file_lock(self) -> Iterator[None]:
         """프로세스 사이 잠금 — 허브와 publish-approved가 같은 파일을 고쳐 쓸 때."""
+        # 호출자는 항상 RLock을 보유한다. guard 안의 save는 같은 파일 잠금을 재사용한다.
+        if self._guarded:
+            yield
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self._path.with_name(self._path.name + ".lock")
         with open(lock_path, "a") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            self._guarded = True
             try:
                 yield
             finally:
+                self._guarded = False
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def _read(self) -> dict[str, Any]:

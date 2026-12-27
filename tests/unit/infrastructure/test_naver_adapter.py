@@ -533,3 +533,50 @@ def test_다른_유형은_지금처럼_AI_사진을_만든다(calls):
                                   image_fn=lambda p: prompts.append(p) or b"ai")
     assert adapter.publish(post).success
     assert len(prompts) == 3  # 대표 + 소제목 2개
+
+
+def test_수정_전_보관본이_없는_모든_자리를_알리고_편집기를_열지_않는다(update_calls):
+    post = _published()
+    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용\n## 설정\n설명")
+    browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: None)
+    result = browser.update(post)
+    assert not result.success and not update_calls
+    for label in ("대표", "설치", "설정", "AI 사진 미리 만들기"):
+        assert label in result.error
+
+
+def test_수정_중_사진_붙이기_실패하면_저장하지_않는다(update_calls, monkeypatch):
+    monkeypatch.setattr(editor, "paste_image", lambda sb, data: False)
+    browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: b"jpeg")
+    result = browser.update(_published())
+    assert not result.success and "사진" in result.error
+    assert not any(c[0] == "publish" for c in update_calls)
+
+
+def test_수정에서_생략한_자리만_보관본_없이_허용한다(update_calls):
+    from src.infrastructure.browser.naver.images import image_prompt
+
+    post = _published()
+    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용")
+    skip = image_prompt(post.keyword, "", cover=False)
+    browser = NaverBrowserAdapter("blog", draft_only=False,
+                                  image_fn=lambda p: None if p == skip else b"jpeg",
+                                  omitted=lambda *args: frozenset({skip}))
+    assert browser.update(post).success
+    assert update_calls.count(("image", b"jpeg")) == 1
+
+
+def test_직접_올린_사진도_없으면_수정을_막는다(update_calls, tmp_path):
+    post = _published()
+    post.content = PostContent(title="제목", body_markdown="도입\n[[사진:gone.jpg]]")
+    result = NaverBrowserAdapter("blog", draft_only=False, photo_dir=str(tmp_path)).update(post)
+    assert not update_calls and "사진 올리기" in result.error
+
+
+def test_수정_후_공개_사진이_일부만_남아도_경고한다(update_calls, monkeypatch):
+    post = _published()
+    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용")
+    monkeypatch.setattr(editor, "collect_post_stats", lambda *a: {"images": 1})
+    browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: b"jpeg")
+    result = browser.update(post)
+    assert result.success and any("사진 1장" in w and "2장" in w for w in result.warnings)

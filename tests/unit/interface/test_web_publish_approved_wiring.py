@@ -1012,5 +1012,69 @@ def test_사진_누락은_발행_여부에_맞게_기록하고_알린다(wire, m
     warnings = [m for m, level in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
     assert len(warnings) == 1 and prompt not in warnings[0]
     assert ("공개 글을 확인" in warnings[0]) == (case in ("save", "offline"))
-    assert ("발행되지 않았습니다" in warnings[0]) == (case == "failed")
+    assert "발행되지 않았습니다" not in warnings[0]
+    assert ("블로그에서 발행 여부를 확인" in warnings[0]) == (case == "failed")
     assert ("발행 여부를 먼저 확인" in warnings[0]) == (case in ("unconfirmed", "exception"))
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("cause", ["driver", "editor", "url_timeout", "url_read"])
+def test_확인_후_긴_오류도_사진_경고와_복구_제외를_유지한다(wire, monkeypatch, automatic, cause):
+    from unittest.mock import Mock
+
+    from src.application.use_cases.batch_recover import BatchRecoverUseCase
+    from src.application.use_cases.reset_stuck_posts import ResetStuckPostsUseCase
+    from src.infrastructure.browser.naver import editor
+    from src.infrastructure.browser.naver.adapter import NaverBrowserAdapter
+
+    post = _post(2, "원고")
+    repo = wire["repo"] = InMemoryPostRepository([post])
+    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    long_error = "timeout Stacktrace " + "x" * 500
+    clicks = []
+    sb = Mock()
+    monkeypatch.setattr(editor, "open_editor", lambda *a: None)
+    monkeypatch.setattr(editor, "fill_title", lambda *a: None)
+    monkeypatch.setattr(editor, "_click_first", lambda sb, selectors, label: clicks.append(label))
+    monkeypatch.setattr(editor.time, "sleep", lambda seconds: None)
+    if cause in ("driver", "editor"):
+        error = RuntimeError if cause == "driver" else editor.NaverEditorError
+        monkeypatch.setattr(editor, "_wait_published_url", Mock(side_effect=error(long_error)))
+    else:
+        monkeypatch.setattr(editor, "PUBLISH_URL_TIMEOUT", 0)
+        sb.get_current_url.return_value = long_error
+        if cause == "url_read":
+            sb.get_current_url.side_effect = RuntimeError(long_error)
+
+    def browser(*args, photo_failures, **kwargs):
+        adapter = NaverBrowserAdapter("blog", draft_only=False)
+        adapter.start = lambda: None
+        adapter.stop = lambda: None
+        adapter.login = lambda: True
+        adapter._sb = sb
+        adapter._save_failure_screenshot = lambda post: None
+        adapter._paste_sections = lambda *a: photo_failures.append((prompt, "사진 보관본 없음"))
+        return adapter
+
+    monkeypatch.setattr(web_main, "make_browser", browser)
+    if automatic:
+        assert web_main._publish_approved() == 1
+    else:
+        config = wire["config"]
+        profile = web_main.resolve_platform("naver", config)
+        photos = web_main._naver_photos(config, repo)
+        assert web_main._build_publisher(config, repo, profile, photos)(2).outcome.value == "failed"
+    assert clicks == ["발행 버튼", "발행 확인 버튼"]
+    saved = repo.find_failed()[0]
+    assert len(saved.error_message) == 200
+    assert saved.error_message.startswith(editor.PUBLISH_UNCONFIRMED)
+    assert saved.is_publish_unconfirmed() and saved.may_be_on_blog()
+    assert web_main.NAVER_PAUSE.reason() is None
+    warnings = [m for m, level in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    assert len(warnings) == 1 and "발행 여부를 먼저 확인" in warnings[0]
+    assert "발행되지 않았습니다" not in warnings[0]
+    assert len(JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2).open_gaps) == 1
+    assert BatchRecoverUseCase(repo).execute().recovered == 0
+    assert BatchRecoverUseCase(repo).execute(force_unknown=True).recovered == 0
+    assert ResetStuckPostsUseCase(repo, retry_failed=True).execute() == 0
+    assert saved.status == PostStatus.FAILED

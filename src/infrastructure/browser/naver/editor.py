@@ -255,11 +255,9 @@ def publish(sb, tags: list[str], category: str = "") -> str:
     _click_first(sb, sel.PUBLISH_CONFIRM, "발행 확인 버튼")
     try:
         return _wait_published_url(sb)
-    except NaverEditorError:
-        raise
     except Exception as e:
-        # 확인을 누른 뒤라 실제로 발행됐을 수 있다 — 재발행하지 않게 표식을 남긴다
-        raise NaverEditorError(f"발행 확인 뒤 오류({e}) — {PUBLISH_UNCONFIRMED}") from e
+        # 확인 뒤에는 발행됐을 수 있다. 200자로 잘려도 복구 제외 표식은 보존한다.
+        raise NaverEditorError(f"{PUBLISH_UNCONFIRMED}: 발행 확인 뒤 오류({e})") from e
 
 
 def collect_post_stats(sb, url: str) -> dict:
@@ -409,8 +407,7 @@ def _wait_published_url(sb) -> str:
             return url
         time.sleep(1)
     raise NaverEditorError(
-        f"발행 후 글 URL을 확인하지 못함 — {PUBLISH_UNCONFIRMED} "
-        f"(현재: {sb.get_current_url()})"
+        f"발행 후 글 URL을 확인하지 못함 (현재: {sb.get_current_url()})"
     )
 
 

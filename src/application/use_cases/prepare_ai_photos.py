@@ -234,7 +234,7 @@ class PrepareAiPhotosUseCase:
             elif attempt.is_publish_unconfirmed() or attempt.status == PostStatus.PUBLISHING:
                 action = "발행 여부를 먼저 확인하세요. 확인 전에는 다시 발행하지 마세요."
             else:
-                action = "발행되지 않았습니다. 사진을 준비한 뒤 다시 시도하세요."
+                action = "블로그에서 발행 여부를 확인한 뒤 글이 없을 때만 다시 시도하세요."
             codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
             text = (
                 f"[네이버 사진] {post.row_index}행 '{title}' 발행 중 AI 사진 {len(gaps)}장 빠짐 "

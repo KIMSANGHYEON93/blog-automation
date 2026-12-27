@@ -189,15 +189,15 @@ def _naver_photos(
 
 
 def _record_photo_failures(
-    prepare: PrepareAiPhotosUseCase | None, row_index: int, failures: list[tuple[str, str]],
+    prepare: PrepareAiPhotosUseCase | None, attempt: Post | None, failures: list[tuple[str, str]],
 ) -> None:
     """발행 중 만들지 못한 AI 사진을 기록·알린다. 실패해도 발행 결과는 바꾸지 않는다."""
-    if prepare is None or not failures:
+    if prepare is None or attempt is None or not failures:
         return
     try:
-        prepare.record_publish_failures(row_index, failures)
+        prepare.record_publish_failures(attempt.row_index, failures, attempt=attempt)
     except Exception:
-        logger.exception(f"발행 사진 실패 기록 중 오류: row={row_index}")
+        logger.exception(f"발행 사진 실패 기록 중 오류: row={attempt.row_index}")
 
 
 def _build_publisher(  # type: ignore[no-untyped-def]
@@ -237,8 +237,8 @@ def _build_publisher(  # type: ignore[no-untyped-def]
                 except Exception:
                     logger.exception("네이버 수동 발행 오류 알림 실패")
             raise
-        if result.outcome is ManualPublishOutcome.PUBLISHED:
-            _record_photo_failures(prepare, row_index, failures)
+        finally:
+            _record_photo_failures(prepare, use_case.last_attempt, failures)
         if profile.name == "naver":
             notify_login_failure(result, naver_notifier(config), dashboard_url(os.environ))
         logger.info(
@@ -586,14 +586,16 @@ def _publish_approved() -> int:
         photo_gate=gate,
         strict_placeholders=True, pause=NAVER_PAUSE, automatic=True,
     )
-    result = PublishReadyPostUseCase(
+    ready = PublishReadyPostUseCase(
         repo, selected, naver_notifier(config), dashboard_url(os.environ), photo_gate=gate,
         photo_preparer=prepare,  # 사진을 아직 안 만든 글은 먼저 만든다(#28 결정 A)
         quota=quota,  # 오늘 이미 발행했으면 사진 준비 전에 끝낸다
         lock=DirectoryPipelineLock(LOCK_DIR),  # 중복 보관은 같은 락 안에서 다시 읽고 쓴다(N1)
-    ).execute()
-    if result is not None and result.outcome is ManualPublishOutcome.PUBLISHED:
-        _record_photo_failures(prepare, result.row_index, failures)
+    )
+    try:
+        result = ready.execute()
+    finally:
+        _record_photo_failures(prepare, selected.last_attempt, failures)
     if result is not None:
         logger.info(f"[naver] 자동 발행 결과: row={result.row_index} "
                     f"{result.outcome.value} — {result.message}")

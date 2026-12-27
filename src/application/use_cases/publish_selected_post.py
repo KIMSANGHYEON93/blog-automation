@@ -99,8 +99,11 @@ class PublishSelectedPostUseCase:
         self._lock = lock
         # 네이버만(#20): AI 사진을 미리 만들지 않았거나 빠진 자리가 남은 글은 발행하지 않는다
         self._photo_gate = photo_gate
+        # 시트 저장이 실패해도 외부 발행 결과를 사진 누락 알림에 전달한다.
+        self.last_attempt: Post | None = None
 
     def execute(self, row_index: int) -> ManualPublishResult:
+        self.last_attempt = None
         # 잠금을 먼저 잡고 시트를 읽는다 — 잠금 전에 읽은 상태·쿼터·중복 판단은 그 사이
         # 자동 실행이 바꿨을 수 있다(오래된 판단으로 발행하지 않기)
         if not self._lock.acquire():
@@ -206,6 +209,7 @@ class PublishSelectedPostUseCase:
         return Restore.PREVIOUS
 
     def _publish_post(self, post: Post) -> ManualPublishResult:
+        self.last_attempt = post
         try:
             result = self._browser.publish(post)
         except DailyPublishLimitError as e:

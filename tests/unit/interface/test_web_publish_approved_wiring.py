@@ -209,11 +209,12 @@ def test_발행_중_사진이_실패하면_기록하고_네이버_봇으로_알�
 
 def test_사진_실패_기록이_깨져도_발행_결과는_그대로(monkeypatch):
     class Broken:
-        def record_publish_failures(self, row, failures):
+        def record_publish_failures(self, row, failures, *, attempt):
             raise OSError("disk full")
 
-    web_main._record_photo_failures(Broken(), 2, [("p", "402")])  # 예외가 새지 않는다
-    web_main._record_photo_failures(None, 2, [("p", "402")])
+    attempt = Post(row_index=2, keyword="원고")
+    web_main._record_photo_failures(Broken(), attempt, [("p", "402")])
+    web_main._record_photo_failures(None, None, [("p", "402")])
 
 
 def test_네이버_설정이_빠졌으면_시트도_브라우저도_만들지_않고_멈춘다(wire):
@@ -955,3 +956,61 @@ def test_공개_글_사진_경고는_발행_성공_때만_보낸다(wire, automa
     assert (post.status == PostStatus.PUBLISHED) is success
     alerts = [msg for msg, _ in wire["notifier"].sent if "공개 글을 확인" in msg]
     assert len(alerts) == int(success)
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("case", ["unconfirmed", "exception", "save", "offline", "failed"])
+def test_사진_누락은_발행_여부에_맞게_기록하고_알린다(wire, monkeypatch, automatic, case):
+    from copy import deepcopy
+
+    from src.domain.entities.post import PUBLISH_UNCONFIRMED
+
+    post = _post(2, "원고")
+    repo = wire["repo"] = InMemoryPostRepository([post])
+    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    wire["photo_fail"] = (prompt, "사진 보관본 없음")
+    if case == "exception":
+        def timeout(self, post):
+            raise TimeoutError("응답 없음")
+
+        monkeypatch.setattr(MockBrowserAdapter, "publish", timeout)
+    elif case in ("save", "offline"):
+        stored = [deepcopy(post)]
+
+        def save(item):
+            if item.status == PostStatus.PUBLISHED:
+                raise OSError("완료 저장 실패")
+            stored[0] = deepcopy(item)
+
+        monkeypatch.setattr(repo, "save", save)
+        def read():
+            if case == "offline" and stored[0].status == PostStatus.PUBLISHING:
+                raise OSError("조회 실패")
+            return [deepcopy(stored[0])]
+
+        monkeypatch.setattr(repo, "find_all", read)
+    else:
+        error = PUBLISH_UNCONFIRMED if case == "unconfirmed" else "편집기 장애"
+        wire["browser_kwargs"] = {"publish_error": error}
+
+    if automatic:
+        assert web_main._publish_approved() == 1
+    else:
+        config = wire["config"]
+        profile = web_main.resolve_platform("naver", config)
+        photos = web_main._naver_photos(config, repo)
+        publish = web_main._build_publisher(config, repo, profile, photos)
+        if case in ("save", "offline"):
+            with pytest.raises(OSError, match="완료 저장 실패"):
+                publish(2)
+        else:
+            assert publish(2).outcome.value == "failed"
+    if case in ("save", "offline"):
+        assert stored[0].status == PostStatus.PUBLISHING
+    check = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2)
+    assert [g.prompt for g in check.open_gaps] == [prompt]
+    warnings = [m for m, level in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    assert len(warnings) == 1 and prompt not in warnings[0]
+    assert ("공개 글을 확인" in warnings[0]) == (case in ("save", "offline"))
+    assert ("발행되지 않았습니다" in warnings[0]) == (case == "failed")
+    assert ("발행 여부를 먼저 확인" in warnings[0]) == (case in ("unconfirmed", "exception"))

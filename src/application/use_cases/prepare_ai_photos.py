@@ -29,6 +29,7 @@ from src.domain.services.photo_check_policy import (
     unexpected_gaps,
 )
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
+from src.domain.value_objects.post_status import PostStatus
 
 logger = logging.getLogger(__name__)
 
@@ -173,13 +174,17 @@ class PrepareAiPhotosUseCase:
         return GapFillResult(True, f"'{where}' 자리에 사진을 넣었습니다", len(filled.open_gaps))
 
     def record_publish_failures(
-        self, row_index: int, failures: Sequence[tuple[str, str]],
+        self, row_index: int, failures: Sequence[tuple[str, str]], *, attempt: Post | None = None,
     ) -> None:
         """발행 중 만들지 못한 사진(프롬프트, 오류 코드). 받아들이지 않은 것만 기록·알린다."""
         if not failures:
             return
         previous = self._checks.get(row_index)
-        post = self._find(row_index)
+        try:
+            post = self._find(row_index) or attempt
+        except Exception:
+            logger.warning("사진 누락 기록용 시트 조회 실패: row=%s", row_index)
+            post = attempt
         if post is None:
             logger.warning(f"발행 사진 실패 기록 대상 글 없음: row={row_index}")
             return
@@ -201,7 +206,7 @@ class PrepareAiPhotosUseCase:
         except OSError:
             logger.warning("사진 점검 잠금 또는 기록 실패: row=%s", row_index)
         if new:
-            self._alert(post, new, published=True)  # 기록을 못 남겨도 알림은 보낸다(qa ③)
+            self._alert(post, new, attempt=attempt or post)
 
     @staticmethod
     def _attempts(previous: PhotoCheck | None, plan: str, gaps: Sequence[PhotoGap]) -> int:
@@ -221,13 +226,19 @@ class PrepareAiPhotosUseCase:
             return False
         return True
 
-    def _alert(self, post: Post, gaps: Sequence[PhotoGap], *, published: bool = False) -> None:
+    def _alert(self, post: Post, gaps: Sequence[PhotoGap], *, attempt: Post | None = None) -> None:
         title = post.content.title_or_fallback(post.keyword) if post.content else post.keyword
-        if published:
+        if attempt is not None:
+            if attempt.status == PostStatus.PUBLISHED:
+                action = "공개 글을 확인하고 사진을 준비한 뒤 수정 발행하세요."
+            elif attempt.is_publish_unconfirmed() or attempt.status == PostStatus.PUBLISHING:
+                action = "발행 여부를 먼저 확인하세요. 확인 전에는 다시 발행하지 마세요."
+            else:
+                action = "발행되지 않았습니다. 사진을 준비한 뒤 다시 시도하세요."
             codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
             text = (
                 f"[네이버 사진] {post.row_index}행 '{title}' 발행 중 AI 사진 {len(gaps)}장 빠짐 "
-                f"(오류 {codes}). 공개 글을 확인하고 사진을 준비한 뒤 수정 발행하세요."
+                f"(오류 {codes}). {action}"
             )
         else:
             text = gap_alert(post.row_index, title, gaps)

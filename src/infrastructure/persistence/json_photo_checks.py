@@ -1,4 +1,4 @@
-"""JsonPhotoCheckStore — 글별 AI 사진 점검 기록을 로컬 JSON 파일 하나에 둔다(#20).
+"""JsonPhotoCheckStore — 글별 카드 이미지 점검 기록을 로컬 JSON 파일 하나에 둔다(#20).
 
 시트에는 쓰지 않는다(사용자 결정 2026-12-12: 시트 쓰기·스키마 변경 없음).
 형식: {"version": 1, "rows": {"19": {"plan", "checked_at", "resolved", "gaps": [...]}}}

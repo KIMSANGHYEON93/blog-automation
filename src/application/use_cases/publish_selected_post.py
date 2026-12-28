@@ -49,7 +49,7 @@ class ManualPublishOutcome(Enum):
     GENERATED = "generated"  # 대시보드 '지금 생성'(n8n 실행) 성공
     REVISED = "revised"  # 발행된 글을 같은 URL에서 수정 발행
     LOGGED_IN = "logged_in"  # 대시보드 '다시 로그인'(네이버·카카오톡) 성공
-    PREPARED = "prepared"  # 네이버 'AI 사진 미리 만들기' — 모든 자리를 만들었다(#20)
+    PREPARED = "prepared"  # 네이버 '카드 이미지 준비' — 모든 자리를 만들었다(#20)
 
 
 @dataclass(frozen=True)
@@ -97,7 +97,7 @@ class PublishSelectedPostUseCase:
         self._enricher = enricher
         self._quota = quota
         self._lock = lock
-        # 네이버만(#20): AI 사진을 미리 만들지 않았거나 빠진 자리가 남은 글은 발행하지 않는다
+        # 네이버만(#20): 카드 이미지를 미리 만들지 않았거나 빠진 자리가 남은 글은 발행하지 않는다
         self._photo_gate = photo_gate
         # 시트 저장이 실패해도 외부 발행 결과를 사진 누락 알림에 전달한다.
         self.last_attempt: Post | None = None

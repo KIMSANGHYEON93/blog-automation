@@ -51,13 +51,11 @@ from src.domain.value_objects.site_profile import SiteProfile
 from src.infrastructure.browser.naver.adapter import (
     DEFAULT_PHOTO_DIR,
     DRAFT_ONLY_MESSAGE,
-    MAX_IMAGES,
     REVISION_PHOTO_WARNING,
 )
-from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos
 from src.infrastructure.browser.naver.doc_capture import capture_official_docs
-from src.infrastructure.browser.naver.images import pollinations_fetch, save_photo
-from src.infrastructure.browser.naver.photo_cache import DEFAULT_AI_PHOTO_DIR, PhotoCache
+from src.infrastructure.browser.naver.images import save_photo
+from src.infrastructure.browser.naver.photo_cache import DEFAULT_SLOT_PHOTO_DIR
 from src.infrastructure.browser.naver.preview import build_preview_html
 from src.infrastructure.browser.tistory_editor import set_site_profile
 from src.infrastructure.browser.tistory_render import render_tistory_html
@@ -102,6 +100,7 @@ from src.interface.web.platform import (
     dashboard_url,
     make_browser,
     naver_notifier,
+    naver_photos,
     notify_login_failure,
     resolve_platform,
 )
@@ -116,8 +115,8 @@ LOG_FILE = PROJECT_ROOT / "logs" / "dashboard-web.log"
 LIST_FRESH_SECONDS = 30
 LIST_MAX_STALE_SECONDS = 10 * 60
 HUB_LAUNCHD_LABEL = "com.blog-automation.dashboard-hub"
-# 네이버 AI 사진 미리 만들기(#20) — 로컬에만 둔다(시트 쓰기·스키마 변경 없음)
-AI_PHOTO_DIR = PROJECT_ROOT / DEFAULT_AI_PHOTO_DIR
+# 네이버 카드 이미지 준비(#20) — 로컬에만 둔다(시트 쓰기·스키마 변경 없음)
+SLOT_PHOTO_DIR = PROJECT_ROOT / DEFAULT_SLOT_PHOTO_DIR
 NAVER_PAUSE = JsonPublishPause(PROJECT_ROOT / ".naver_publish_pause.json")
 PHOTO_CHECKS_PATH = PROJECT_ROOT / DEFAULT_PHOTO_CHECKS_PATH
 
@@ -173,13 +172,11 @@ def _load_site_profile(config: Config) -> SiteProfile | None:
 def _naver_photos(
     config: Config, repo: GoogleSheetsPostRepository,
 ) -> tuple[PhotoGate, PrepareAiPhotosUseCase]:
-    """네이버 AI 사진 점검(#20): 발행 전에 미리 만들고, 빠진 자리가 남으면 발행을 막는다.
+    """네이버 카드 이미지 점검(#20): 발행 전에 미리 만들고, 빠진 자리가 남으면 발행을 막는다.
 
     11:00 자동 발행은 아직 안 만든 글의 사진을 스스로 만든다(#28).
     """
-    photos = NaverAiPhotos(
-        pollinations_fetch(os.getenv("POLLINATIONS_API_KEY", "")), PhotoCache(AI_PHOTO_DIR),
-    )
+    photos = naver_photos(SLOT_PHOTO_DIR)
     checks = JsonPhotoCheckStore(PHOTO_CHECKS_PATH)
     gate = PhotoGate(photos, checks)
     prepare = PrepareAiPhotosUseCase(
@@ -191,7 +188,7 @@ def _naver_photos(
 def _record_photo_failures(
     prepare: PrepareAiPhotosUseCase | None, attempt: Post | None, failures: list[tuple[str, str]],
 ) -> None:
-    """발행 중 만들지 못한 AI 사진을 기록·알린다. 실패해도 발행 결과는 바꾸지 않는다."""
+    """발행 중 만들지 못한 카드 이미지를 기록·알린다. 실패해도 발행 결과는 바꾸지 않는다."""
     if prepare is None or attempt is None or not failures:
         return
     try:
@@ -278,7 +275,7 @@ def _build_drafter(  # type: ignore[no-untyped-def]
         uploaded = getattr(browser, "images_uploaded", 0)
         return ManualPublishResult(
             ManualPublishOutcome.DRAFTED, row_index,
-            f"임시저장 완료 — 사진 {uploaded}/{MAX_IMAGES}장 업로드 확인. "
+            f"임시저장 완료 — 사진 {uploaded}장 업로드 확인. "
             "네이버 글쓰기 > 임시저장에서 확인하세요",
         )
 
@@ -294,8 +291,11 @@ def _tistory_preview(repo: GoogleSheetsPostRepository, config: Config, row_index
 
 
 def _naver_preview(post: PostSummary) -> str:
-    # 시트 D열 유형을 넘긴다 — 템빨 글은 발행처럼 미리보기에도 AI 사진 자리가 없다
-    return build_preview_html(post.keyword, post.body_markdown, post.ai_photos)
+    # 시트 D열 유형을 넘긴다 — 템빨 글은 발행처럼 미리보기에도 카드 이미지 자리가 없다
+    return build_preview_html(
+        post.keyword, post.body_markdown, post.ai_photos,
+        title=post.title, image_fn=naver_photos(SLOT_PHOTO_DIR).image,
+    )
 
 
 def _generation_snapshot(repo: GoogleSheetsPostRepository) -> tuple[int, set[str]]:

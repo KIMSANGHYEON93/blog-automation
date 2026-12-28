@@ -114,32 +114,33 @@ class TestLayoutBlocks:
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "도입.\n\n## 첫째\n\n가.\n\n## 둘째\n\n나."
-        assert layout_blocks(md, max_images=5) == [
-            ("image", ""), ("text", "도입."),
-            ("text", "## 첫째"), ("image", "첫째"), ("text", "가."),
-            ("text", "## 둘째"), ("image", "둘째"), ("text", "나."),
+        assert layout_blocks(md, ["k0", "k1", "k2"]) == [
+            ("image", "k0"), ("text", "도입."),
+            ("text", "## 첫째"), ("image", "k1"), ("text", "가."),
+            ("text", "## 둘째"), ("image", "k2"), ("text", "나."),
         ]
 
-    def test_사진은_상한까지만(self):
+    def test_사진은_받은_키만큼_앞에서부터(self):
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "도입.\n\n" + "\n\n".join(f"## h{i}\n\n본문{i}." for i in range(6))
-        assert sum(1 for kind, _ in layout_blocks(md, max_images=5) if kind == "image") == 5
+        blocks = layout_blocks(md, ["a", "b"])
+        assert [value for kind, value in blocks if kind == "image"] == ["a", "b"]
 
-    def test_사진_설명_주석이_있으면_그_장면을_그린다(self):
+    def test_사진_설명_주석은_본문에_남지_않는다(self):
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "## 첫째\n\n<!-- 사진: a person at a laptop -->\n가."
-        assert layout_blocks(md, max_images=5) == [
-            ("text", "## 첫째"), ("image", "a person at a laptop"), ("text", "가."),
+        assert layout_blocks(md, ["k"]) == [
+            ("text", "## 첫째"), ("image", "k"), ("text", "가."),
         ]
 
     def test_직접_올린_사진은_표시_자리에_넣는다(self):
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "## 둘째\n\n나.\n\n[[사진:a1.jpg]]\n\n다."
-        assert layout_blocks(md, max_images=5) == [
-            ("text", "## 둘째"), ("image", "둘째"), ("text", "나."),
+        assert layout_blocks(md, ["k"]) == [
+            ("text", "## 둘째"), ("image", "k"), ("text", "나."),
             ("photo", "a1.jpg"), ("text", "다."),
         ]
 
@@ -147,11 +148,11 @@ class TestLayoutBlocks:
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "## 둘째\n\n[[사진:a1.jpg]]"
-        assert layout_blocks(md, max_images=0) == [("text", "## 둘째"), ("photo", "a1.jpg")]
+        assert layout_blocks(md) == [("text", "## 둘째"), ("photo", "a1.jpg")]
 
     def test_예전_직접_해_보니_표시_줄은_붙이지_않는다(self):
         """#28: 사람 입력을 없앴다 — 예전 초안에 남은 표시 줄은 블로그에 올리지 않는다."""
         from src.infrastructure.browser.naver.content import layout_blocks
 
         md = "## 둘째\n\n나.\n\n[[직접 해 보니]] 해 보고 답해 주세요. 확인할 것: 됐나요?\n\n다."
-        assert layout_blocks(md, max_images=0) == [("text", "## 둘째"), ("text", "나.\n\n다.")]
+        assert layout_blocks(md) == [("text", "## 둘째"), ("text", "나.\n\n다.")]

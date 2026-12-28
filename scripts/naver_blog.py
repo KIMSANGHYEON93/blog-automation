@@ -28,22 +28,21 @@ from src.infrastructure.browser.naver.adapter import (  # noqa: E402
     NaverBrowserAdapter,
 )
 from src.infrastructure.browser.naver.editor import NaverEditorError  # noqa: E402
-from src.infrastructure.browser.naver.images import (  # noqa: E402
-    pollinations_image_fn,
-    title_thumbnail,
-)
+from src.infrastructure.browser.naver.photo_cache import DEFAULT_SLOT_PHOTO_DIR  # noqa: E402
 from src.infrastructure.config import Config  # noqa: E402
 from src.infrastructure.locking.directory_lock import DirectoryPipelineLock  # noqa: E402
 from src.interface.web.platform import (  # noqa: E402
     dashboard_url,
     naver_notifier,
+    naver_photos,
     notify_if_expired,
 )
 
 load_dotenv()
 
 LOGIN_URL = "https://nid.naver.com/nidlogin.login"
-LOCK_DIR = Path(__file__).resolve().parent.parent / ".pipeline_b.lock"  # 발행과 같은 락
+ROOT = Path(__file__).resolve().parent.parent
+LOCK_DIR = ROOT / ".pipeline_b.lock"  # 발행과 같은 락
 
 
 def _blog_id() -> str:
@@ -103,8 +102,7 @@ def main() -> int:
     # 시험 도구라 발행 간 대기는 두지 않고, 공개 발행은 하지 않는다(draft_only=True).
     adapter = NaverBrowserAdapter(
         _blog_id(), profile_dir=DEFAULT_PROFILE_DIR, draft_only=True, min_delay=0, max_delay=0,
-        image_fn=pollinations_image_fn(os.getenv("POLLINATIONS_API_KEY", "")),
-        thumbnail_fn=title_thumbnail,
+        image_fn=naver_photos(ROOT / DEFAULT_SLOT_PHOTO_DIR).image,
     )
     lock = None
     if args.cmd == "check" and args.notify:

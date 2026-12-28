@@ -50,7 +50,7 @@ class PublishJobRunner:
         generate: Callable[[int], ManualPublishResult] | None = None,
         revise: Callable[[int], ManualPublishResult] | None = None,
         login: Callable[[int], ManualPublishResult] | None = None,
-        photos: PhotoTask | None = None,  # AI 사진 미리 만들기(#20)
+        photos: PhotoTask | None = None,  # 카드 이미지 준비(#20)
     ):
         tasks = {"publish": publish, "draft": draft, "generate": generate, "revise": revise,
                  "login": login}

@@ -14,17 +14,22 @@ import pytest
 from src.domain.entities.post import Post
 from src.domain.ports.notification_port import NotificationPort
 from src.domain.services.photo_check_policy import plan_fingerprint
+from src.domain.value_objects.content_card import ContentCard
 from src.domain.value_objects.photo_check import PhotoCheck
 from src.domain.value_objects.post_content import PostContent
 from src.domain.value_objects.post_status import PostStatus
 from src.infrastructure.browser.mock_browser import MockBrowserAdapter
-from src.infrastructure.browser.naver.ai_photos import plan_ai_photos
-from src.infrastructure.image.pollinations_adapter import ImageFetchError
+from src.infrastructure.browser.naver import ai_photos
+from src.infrastructure.browser.naver.card_plan import plan_cards
 from src.infrastructure.persistence.in_memory_repo import InMemoryPostRepository
 from src.infrastructure.persistence.json_photo_checks import JsonPhotoCheckStore
 from src.interface.web import __main__ as web_main
 
 BODY = "## 본문\n" + "x" * 3000
+# 카드가 다섯 장(대표 + 소제목 4) 나오는 본문
+FIVE = "도입" + "".join(
+    f"\n## 제목{i}\n\n- 가{i}\n- 나{i}\n\n" + "x" * 800 for i in range(4)
+)
 URL = "https://blog.naver.com/sangpedia/1"
 
 
@@ -37,11 +42,19 @@ class _Notifier(NotificationPort):
         return True
 
 
+def _plan(post: Post):
+    return plan_cards(post.keyword, post.content.title, post.content.body_markdown, True)
+
+
+def _slot_id(slot) -> str:
+    return ContentCard.from_key(slot.prompt).slot_id
+
+
 def _post(row: int, keyword: str, score: int = 85, photos_ready: bool = True) -> Post:
     post = Post(row_index=row, keyword=keyword, status=PostStatus.PENDING,
                 content=PostContent(title=keyword, body_markdown=BODY), quality_score=score)
-    if photos_ready:  # 대시보드에서 'AI 사진 미리 만들기'를 끝낸 글(#20)
-        slots = plan_ai_photos(keyword, BODY, allows_ai_photos=True)
+    if photos_ready:  # 대시보드에서 '카드 이미지 준비'를 끝낸 글(#20)
+        slots = _plan(post)
         store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
         store.save(row, PhotoCheck(plan_fingerprint(slots)))
     return post
@@ -82,10 +95,9 @@ def wire(monkeypatch, tmp_path):
         return rec["notifier"]
 
     lock_dir = tmp_path / ".pipeline_b.lock"
-    # 사진 점검 기록·사진 보관은 임시 폴더로, 사진 받기는 가짜로(네트워크 없음)
+    # 사진 점검 기록·올린 사진은 임시 폴더로
     monkeypatch.setattr(web_main, "PHOTO_CHECKS_PATH", tmp_path / "photo_checks.json")
-    monkeypatch.setattr(web_main, "AI_PHOTO_DIR", tmp_path / "ai")
-    monkeypatch.setattr(web_main, "pollinations_fetch", lambda key: (lambda prompt: b"jpeg"))
+    monkeypatch.setattr(web_main, "SLOT_PHOTO_DIR", tmp_path / "slots")
     monkeypatch.setattr(web_main.Config, "from_env", staticmethod(lambda: config))
     monkeypatch.setattr(web_main, "GoogleSheetsPostRepository", fake_repo)
     monkeypatch.setattr(web_main, "make_browser", fake_browser)
@@ -169,7 +181,7 @@ def test_로그인_만료면_1로_끝나고_자동_로그인은_하지_않는다
 
 
 def test_AI_사진을_미리_만들지_않은_글은_먼저_만들고_발행한다(wire):
-    """#28 결정 A: 11:00 자동 발행이 사진을 스스로 만든다(가짜 Pollinations는 성공)."""
+    """#28 결정 A: 11:00 자동 발행이 카드를 스스로 준비한다."""
     post = _post(2, "OAuth 개념", photos_ready=False)
     wire["repo"] = InMemoryPostRepository([post])
 
@@ -179,12 +191,10 @@ def test_AI_사진을_미리_만들지_않은_글은_먼저_만들고_발행한�
 
 
 def test_사진_만들기가_실패하면_발행하지_않고_알린_뒤_다음_글로(wire, monkeypatch):
-    def failing_fetch(key):
-        def fetch(prompt):
-            raise ImageFetchError("402", "payment required")
-        return fetch
+    def broken(card, brand):
+        raise ValueError
 
-    monkeypatch.setattr(web_main, "pollinations_fetch", failing_fetch)
+    monkeypatch.setattr(ai_photos, "render_card", broken)
     post = _post(2, "OAuth 개념", photos_ready=False)
     wire["repo"] = InMemoryPostRepository([post])
 
@@ -192,16 +202,16 @@ def test_사진_만들기가_실패하면_발행하지_않고_알린_뒤_다음_
     assert wire["browsers"][0]["browser"].published_posts == []
     assert post.status == PostStatus.PENDING  # 사진을 올리거나 '사진 없이 진행'하면 다음 실행 때
     messages = [m for m, _ in wire["notifier"].sent]
-    assert any("AI 사진 준비 실패" in m and "402" in m for m in messages)
+    assert any("카드 이미지 준비 실패" in m and ai_photos.CARD_ERROR in m for m in messages)
 
 
 def test_발행_중_사진이_실패하면_기록하고_네이버_봇으로_알린다(wire):
-    prompt = plan_ai_photos("OAuth 개념", BODY, allows_ai_photos=True)[0].prompt
+    prompt = _plan(_post(2, "OAuth 개념"))[0].prompt
     wire["photo_fail"] = (prompt, "402")
     wire["repo"] = InMemoryPostRepository([_post(2, "OAuth 개념")])
 
     assert web_main._publish_approved() == 0
-    alerts = [m for m, _ in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    alerts = [m for m, _ in wire["notifier"].sent if "카드 이미지 1장 빠짐" in m]
     assert len(alerts) == 1 and "402" in alerts[0] and prompt not in alerts[0]
     check = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2)
     assert [g.error_code for g in check.open_gaps] == ["402"]
@@ -645,20 +655,18 @@ def test_강제종료는_원본_대기만으로_해제하지_않는다(wire, mon
     assert _manual(wire).outcome.value == "rejected"
 
 
-@pytest.mark.parametrize(("code", "total"), [("402", 5), ("요청 간격", 9)])
-def test_다섯_자리_중_네_장_402는_한번_알리고_후속_원고만_발행(wire, monkeypatch, code, total):
+def test_다섯_자리_중_네_장을_못_그리면_한번_알리고_후속_원고만_발행(wire, monkeypatch):
     calls = []
 
-    def fetch(prompt):
-        calls.append(prompt)
-        if len(calls) == 1:
-            return b"jpeg"
-        raise ImageFetchError(code, "HTTP 402")
+    def render(card, brand):
+        calls.append(card)
+        if len(calls) > 1:
+            raise ValueError
+        return b"jpeg"
 
-    monkeypatch.setattr(web_main, "pollinations_fetch", lambda key: fetch)
+    monkeypatch.setattr(ai_photos, "render_card", render)
     first = _post(2, "첫 글", photos_ready=False)
-    body = "도입부" + "".join(f"\n## 제목{i}\n" + "x" * 800 for i in range(4))
-    first.content = PostContent(title="첫 글", body_markdown=body)
+    first.content = PostContent(title="첫 글", body_markdown=FIVE)
     other = _post(3, "다른 주제")
     wire["repo"] = InMemoryPostRepository([first, other])
     assert web_main._publish_approved() == 0
@@ -666,13 +674,13 @@ def test_다섯_자리_중_네_장_402는_한번_알리고_후속_원고만_발�
     assert len(calls) == 5
     check = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2)
     assert check.attempts == 1 and len(check.open_gaps) == 4
-    assert {gap.error_code for gap in check.open_gaps} == {code}
+    assert {gap.error_code for gap in check.open_gaps} == {ai_photos.CARD_ERROR}
     warnings = [m for m, level in wire["notifier"].sent if level == "WARNING"]
-    assert len(warnings) == 1 and code in warnings[0] and "4장" in warnings[0]
+    assert len(warnings) == 1 and ai_photos.CARD_ERROR in warnings[0] and "4장" in warnings[0]
     assert web_main.NAVER_PAUSE.reason() is None
     wire["repo"] = InMemoryPostRepository([first])
     assert web_main._publish_approved() == 0
-    assert len(calls) == total and first.status == PostStatus.PENDING
+    assert len(calls) == 5 and first.status == PostStatus.PENDING
 
 
 @pytest.mark.parametrize("automatic", [True, False])
@@ -681,7 +689,7 @@ def test_생략한_네_자리는_발행_중_재호출하지_않는다(wire, monk
     from src.domain.value_objects.photo_check import PhotoGap
     from src.infrastructure.browser.naver import editor
     from src.infrastructure.browser.naver.adapter import NaverBrowserAdapter
-    from src.infrastructure.browser.naver.photo_cache import DEFAULT_AI_PHOTO_DIR, PhotoCache
+    from src.infrastructure.browser.naver.photo_cache import DEFAULT_SLOT_PHOTO_DIR, PhotoCache
     from src.infrastructure.image import pollinations_adapter as pa
     from src.infrastructure.persistence.json_photo_checks import DEFAULT_PHOTO_CHECKS_PATH
     from src.interface.web import platform
@@ -692,7 +700,7 @@ def test_생략한_네_자리는_발행_중_재호출하지_않는다(wire, monk
     monkeypatch.setattr(web_main, "PROJECT_ROOT", root)
     monkeypatch.setattr(web_main, "make_browser", platform.make_browser)
     monkeypatch.setenv("POLLINATIONS_API_KEY", "fake-token")
-    monkeypatch.setattr(platform, "title_thumbnail", lambda title, data, keyword, brand: data)
+    monkeypatch.setattr(ai_photos, "title_thumbnail", lambda title, data, keyword, brand: data)
     monkeypatch.setattr(NaverBrowserAdapter, "start", lambda self: None)
     monkeypatch.setattr(NaverBrowserAdapter, "stop", lambda self: None)
     monkeypatch.setattr(NaverBrowserAdapter, "login", lambda self: True)
@@ -712,11 +720,11 @@ def test_생략한_네_자리는_발행_중_재호출하지_않는다(wire, monk
 
     monkeypatch.setattr(pa.requests, "get", denied)
     post = _post(2, "원고", photos_ready=False)
-    body = "도입\n[[사진:user.jpg]]" + "".join(f"\n## 제목{i}\n" + "x" * 800 for i in range(4))
+    body = FIVE.replace("도입", "도입\n[[사진:user.jpg]]", 1)
     post.content = PostContent(title="원고", body_markdown=body)
-    slots = plan_ai_photos(post.keyword, body, True)
+    slots = _plan(post)
     assert len(slots) == 5
-    PhotoCache(root / DEFAULT_AI_PHOTO_DIR).store(slots[0].prompt, b"cover")
+    PhotoCache(root / DEFAULT_SLOT_PHOTO_DIR).store(_slot_id(slots[0]), b"cover")
     (root / "uploads/naver/user.jpg").write_bytes(b"user")
     gaps = tuple(PhotoGap(s.heading, s.prompt, "402") for s in slots[1:])
     store = JsonPhotoCheckStore(checks)
@@ -757,27 +765,26 @@ def test_예약_준비_중_사람이_결정하면_해당_행_발행을_멈춘다
     from tests.unit.infrastructure.test_naver_ai_photos import _jpeg
 
     post = _post(2, "원고", photos_ready=False)
-    body = "도입" + "".join(f"\n## 제목{i}\n" + "x" * 800 for i in range(4))
-    post.content = PostContent(title="원고", body_markdown=body)
+    post.content = PostContent(title="원고", body_markdown=FIVE)
     wire["repo"] = InMemoryPostRepository([post])
-    slots = plan_ai_photos(post.keyword, body, True)
+    slots = _plan(post)
     assert len(slots) == 5
-    cache = PhotoCache(web_main.AI_PHOTO_DIR)
+    cache = PhotoCache(web_main.SLOT_PHOTO_DIR)
     for slot in slots[1:]:
-        cache.store(slot.prompt, b"existing")
+        cache.store(_slot_id(slot), b"existing")
     store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
     cover = slots[0].prompt
     store.save(2, PhotoCheck(plan_fingerprint(slots), (PhotoGap("", cover, "요청 간격"),)))
     started, resume = Event(), Event()
 
-    def fetch(prompt):
+    def render(card, brand):
         started.set()
         assert resume.wait(5)
         if failed:
-            raise ImageFetchError("503", "오류")
+            raise ValueError
         return b"generated"
 
-    monkeypatch.setattr(web_main, "pollinations_fetch", lambda key: fetch)
+    monkeypatch.setattr(ai_photos, "render_card", render)
     _, desk = web_main._naver_photos(wire["config"], wire["repo"])
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(web_main._publish_approved)
@@ -792,7 +799,7 @@ def test_예약_준비_중_사람이_결정하면_해당_행_발행을_멈춘다
             resume.set()
         assert future.result(timeout=5) == 0
     assert store.get(2) == decision
-    assert cache.load(cover) == (normalize_upload(_jpeg()) if upload else None)
+    assert cache.load(_slot_id(slots[0])) == (normalize_upload(_jpeg()) if upload else None)
     assert post.status == PostStatus.PENDING
 
 
@@ -800,11 +807,10 @@ def _during_lookup(checks, directory, post, upload):
     from src.application.services.photo_gate import PhotoGate
     from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
     from src.domain.services.photo_check_policy import RESOLVED_WITHOUT_PHOTO
-    from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos
     from src.infrastructure.browser.naver.photo_cache import PhotoCache
     from tests.unit.infrastructure.test_naver_ai_photos import _jpeg
 
-    photos = NaverAiPhotos(lambda _: b"", PhotoCache(directory))
+    photos = ai_photos.NaverAiPhotos(PhotoCache(directory))
     store = JsonPhotoCheckStore(checks)
     desk = PrepareAiPhotosUseCase(InMemoryPostRepository([post]), PhotoGate(photos, store),
                                   photos, store, _Notifier())
@@ -828,26 +834,25 @@ def test_첫_조회_중_결정은_다음_실행부터_발행한다(wire, monkeyp
     from tests.unit.infrastructure.test_naver_ai_photos import _jpeg
 
     post = _post(2, "원고", photos_ready=False)
-    body = "도입" + "".join(f"\n## 제목{i}\n" + "x" * 800 for i in range(4))
-    post.content = PostContent(title="원고", body_markdown=body)
+    post.content = PostContent(title="원고", body_markdown=FIVE)
     other = _post(3, "다음 원고", photos_ready=False)
     wire["repo"] = InMemoryPostRepository([post, other])
-    slots = plan_ai_photos(post.keyword, body, True)
+    slots = _plan(post)
     assert len(slots) == 5
-    cache = PhotoCache(web_main.AI_PHOTO_DIR)
+    cache = PhotoCache(web_main.SLOT_PHOTO_DIR)
     for slot in slots[1:]:
-        cache.store(slot.prompt, b"cached")
+        cache.store(_slot_id(slot), _jpeg())
     store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
     cover = slots[0].prompt
     store.save(2, PhotoCheck(plan_fingerprint(slots), (PhotoGap("", cover, "요청 간격"),)))
     # 뒤 원고도 재시도 대상으로 맞춰 2행이 먼저 선택된다.
-    later = plan_ai_photos(other.keyword, BODY, True)
+    later = _plan(other)
     for slot in later:
-        cache.store(slot.prompt, b"cached")
+        cache.store(_slot_id(slot), _jpeg())
     store.save(3, PhotoCheck(plan_fingerprint(later), (PhotoGap("", later[0].prompt, "503"),)))
     entered, resume = Event(), Event()
     calls = []
-    monkeypatch.setattr(web_main, "pollinations_fetch", lambda k: lambda p: calls.append(p) or b"x")
+    monkeypatch.setattr(ai_photos, "render_card", lambda card, brand: calls.append(card) or b"x")
     original = PrepareAiPhotosUseCase._find
 
     def pause(self, row):
@@ -857,7 +862,7 @@ def test_첫_조회_중_결정은_다음_실행부터_발행한다(wire, monkeyp
         return original(self, row)
 
     monkeypatch.setattr(PrepareAiPhotosUseCase, "_find", pause)
-    args = (web_main.PHOTO_CHECKS_PATH, web_main.AI_PHOTO_DIR, post, upload)
+    args = (web_main.PHOTO_CHECKS_PATH, web_main.SLOT_PHOTO_DIR, post, upload)
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(web_main._publish_approved)
         try:
@@ -877,7 +882,7 @@ def test_첫_조회_중_결정은_다음_실행부터_발행한다(wire, monkeyp
         assert future.result(timeout=5) == 0
     assert calls == []
     assert store.get(2) == decision
-    assert cache.load(cover) == (normalize_upload(_jpeg()) if upload else None)
+    assert cache.load(_slot_id(slots[0])) == (normalize_upload(_jpeg()) if upload else None)
     assert post.status == PostStatus.PENDING and other.status == PostStatus.PUBLISHED
     wire["repo"] = InMemoryPostRepository([post])
     assert web_main._publish_approved() == 0
@@ -888,10 +893,9 @@ def test_자동_발행_후_재준비와_겹쳐도_누락_경고를_보낸다(wir
     from src.application.use_cases.prepare_ai_photos import PrepareAiPhotosUseCase
 
     post = _post(2, "원고", photos_ready=False)
-    body = "도입" + "".join(f"\n## 제목{i}\n" + "x" * 800 for i in range(4))
-    post.content = PostContent(title="원고", body_markdown=body)
+    post.content = PostContent(title="원고", body_markdown=FIVE)
     wire["repo"] = InMemoryPostRepository([post])
-    slots = plan_ai_photos(post.keyword, body, True)
+    slots = _plan(post)
     assert len(slots) == 5
     wire["photo_fail"] = (slots[0].prompt, "사진 보관본 없음")
     store = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH)
@@ -924,6 +928,11 @@ def test_대시보드_수정은_보관본_없으면_편집기_전에_경고한�
     monkeypatch.setattr(NaverBrowserAdapter, "stop", lambda self: None)
     monkeypatch.setattr(NaverBrowserAdapter, "login", lambda self: True)
     monkeypatch.setattr(editor, "open_update_editor", lambda *a: pytest.fail("편집기 호출"))
+
+    def broken(card, brand):
+        raise ValueError
+
+    monkeypatch.setattr(ai_photos, "render_card", broken)
     post = _post(2, "예전 원고", photos_ready=not legacy)
     post.status, post.entry_id = PostStatus.REVISION_PENDING, "123"
     config = wire["config"]
@@ -931,7 +940,7 @@ def test_대시보드_수정은_보관본_없으면_편집기_전에_경고한�
                                      platform.resolve_platform("naver", config))
     result = revise(2)
     assert result.outcome.value == "failed" and post.status == PostStatus.REVISION_PENDING
-    assert "AI 사진 미리 만들기" in result.message and "본문" in result.message
+    assert "카드 이미지 준비" in result.message and "대표 사진" in result.message
     warnings = [m for m, level in wire["notifier"].sent if level == "WARNING"]
     assert len(warnings) == 1 and "사진 올리기" in warnings[0]
 
@@ -942,7 +951,7 @@ def test_공개_글_사진_경고는_발행_성공_때만_보낸다(wire, automa
     post = _post(2, "원고")
     repo = InMemoryPostRepository([post])
     wire["repo"] = repo
-    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    prompt = _plan(post)[0].prompt
     wire["photo_fail"] = (prompt, "사진 보관본 없음")
     if not success:
         wire["browser_kwargs"] = {"publish_error": "편집기 장애"}
@@ -967,7 +976,7 @@ def test_사진_누락은_발행_여부에_맞게_기록하고_알린다(wire, m
 
     post = _post(2, "원고")
     repo = wire["repo"] = InMemoryPostRepository([post])
-    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    prompt = _plan(post)[0].prompt
     wire["photo_fail"] = (prompt, "사진 보관본 없음")
     if case == "exception":
         def timeout(self, post):
@@ -1009,7 +1018,7 @@ def test_사진_누락은_발행_여부에_맞게_기록하고_알린다(wire, m
         assert stored[0].status == PostStatus.PUBLISHING
     check = JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2)
     assert [g.prompt for g in check.open_gaps] == [prompt]
-    warnings = [m for m, level in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    warnings = [m for m, level in wire["notifier"].sent if "카드 이미지 1장 빠짐" in m]
     assert len(warnings) == 1 and prompt not in warnings[0]
     assert ("공개 글을 확인" in warnings[0]) == (case in ("save", "offline"))
     assert "발행되지 않았습니다" not in warnings[0]
@@ -1029,7 +1038,7 @@ def test_확인_후_긴_오류도_사진_경고와_복구_제외를_유지한다
 
     post = _post(2, "원고")
     repo = wire["repo"] = InMemoryPostRepository([post])
-    prompt = plan_ai_photos(post.keyword, BODY, True)[0].prompt
+    prompt = _plan(post)[0].prompt
     long_error = "timeout Stacktrace " + "x" * 500
     clicks = []
     sb = Mock()
@@ -1070,7 +1079,7 @@ def test_확인_후_긴_오류도_사진_경고와_복구_제외를_유지한다
     assert saved.error_message.startswith(editor.PUBLISH_UNCONFIRMED)
     assert saved.is_publish_unconfirmed() and saved.may_be_on_blog()
     assert web_main.NAVER_PAUSE.reason() is None
-    warnings = [m for m, level in wire["notifier"].sent if "AI 사진 1장 빠짐" in m]
+    warnings = [m for m, level in wire["notifier"].sent if "카드 이미지 1장 빠짐" in m]
     assert len(warnings) == 1 and "발행 여부를 먼저 확인" in warnings[0]
     assert "발행되지 않았습니다" not in warnings[0]
     assert len(JsonPhotoCheckStore(web_main.PHOTO_CHECKS_PATH).get(2).open_gaps) == 1

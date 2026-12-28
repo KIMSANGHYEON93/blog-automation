@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
@@ -63,22 +64,22 @@ def build_naver_html(markdown: str) -> str:
     return str(soup).strip()
 
 
-def layout_blocks(markdown: str, max_images: int) -> list[tuple[str, str]]:
+def layout_blocks(markdown: str, image_keys: Sequence[str] = ()) -> list[tuple[str, str]]:
     """붙여넣는 순서: 대표 사진 → 도입부 → (소제목 → 사진 → 본문)…
 
-    ('image', 사진 설명 주석 또는 소제목) / ('photo', 직접 올린 파일) / ('text', 마크다운).
-    발행과 미리보기가 같은 순서를 쓰게 한 곳에 둔다. 직접 올린 사진은 max_images와 따로 센다.
+    ('image', 카드 키) / ('photo', 직접 올린 파일) / ('text', 마크다운).
+    image_keys는 앞쪽 구간부터 하나씩 쓴다(card_plan.plan_cards와 같은 순서).
+    발행과 미리보기가 같은 순서를 쓰게 한 곳에 둔다. 직접 올린 사진은 이 수와 따로 센다.
     예전 초안에 남은 '[[직접 해 보니]]' 표시 줄은 올리지 않는다(#28).
     """
     blocks: list[tuple[str, str]] = []
-    images_left = max_images
-    for heading, body in split_sections(strip_experience_placeholder(markdown)):
+    for index, (heading, body) in enumerate(
+        split_sections(strip_experience_placeholder(markdown)),
+    ):
         if heading:
             blocks.append(("text", f"## {heading}"))
-        scene = SCENE_COMMENT.search(body)
-        if images_left:
-            blocks.append(("image", scene.group(1) if scene else heading))
-            images_left -= 1
+        if index < len(image_keys):
+            blocks.append(("image", image_keys[index]))
         blocks.extend(_body_blocks(SCENE_COMMENT.sub("", body)))
     return blocks
 

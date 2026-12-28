@@ -1,4 +1,4 @@
-"""AI 사진 점검 규칙(#20) — 발행·자동 발행을 막는 사유와 텔레그램 문구.
+"""카드 이미지 점검 규칙(#20) — 발행·자동 발행을 막는 사유와 텔레그램 문구.
 
 사용자 결정(2026-12-12): 사진은 발행 전에 미리 만들고, 빠진 자리가 남으면 자동 발행과
 수동 발행을 모두 막는다. '사진 올리기'나 '사진 없이 진행'으로 풀린다. #28부터 11:00 자동 발행이
@@ -11,15 +11,15 @@ from collections.abc import Iterable, Sequence
 
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
 
-NOT_PREPARED = "AI 사진 미리 만들기 필요 — 상세 화면에서 'AI 사진 미리 만들기'를 누르세요"
+NOT_PREPARED = "카드 이미지 준비 필요 — 상세 화면에서 '카드 이미지 준비'를 누르세요"
 RESOLVED_BY_UPLOAD = "사진 올림"
 RESOLVED_WITHOUT_PHOTO = "사진 없이 진행"
 
 
 def plan_fingerprint(slots: Iterable[PhotoSlot]) -> str:
-    """자리 계획의 지문 — 프롬프트(키워드·소제목·장면 설명)가 바뀔 때만 달라진다.
+    """자리 계획의 지문 — 카드에 실리는 문구(제목·목록·소제목)가 바뀔 때만 달라진다.
 
-    본문 문장을 고쳐도 사진은 그대로라 다시 만들 필요가 없다.
+    카드에 없는 본문 문장을 고치면 그대로라 다시 준비할 필요가 없다.
     """
     joined = "\n".join(slot.prompt for slot in slots)
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
@@ -34,24 +34,24 @@ def current_check(slots: Sequence[PhotoSlot], check: PhotoCheck | None) -> Photo
 
 def photo_blockers(slots: Sequence[PhotoSlot], check: PhotoCheck | None) -> list[str]:
     if not slots:
-        return []  # 템빨 글 등 — AI 사진을 넣지 않는다
+        return []  # 템빨 글 등 — 카드 이미지를 넣지 않는다
     current = current_check(slots, check)
     if current is None:
         return [NOT_PREPARED]
     if current.open_gaps:
         return [
-            f"AI 사진 {len(current.open_gaps)}장 빠짐 — '빠진 사진 다시 시도' 후에도 비어 있으면 "
+            f"카드 이미지 {len(current.open_gaps)}장 빠짐 — '다시 시도' 후에도 비어 있으면 "
             f"'사진 올리기' 하거나 '{RESOLVED_WITHOUT_PHOTO}'을 누르세요",
         ]
     return []
 
 
 def gap_alert(row_index: int, title: str, gaps: Sequence[PhotoGap]) -> str:
-    """텔레그램 문구: 제목·빠진 장수·오류 코드. 프롬프트는 넣지 않는다(대시보드에서 복사)."""
+    """텔레그램 문구: 제목·빠진 장수·오류 코드."""
     codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
     return (
-        f"[네이버 사진] {row_index}행 '{title}' AI 사진 {len(gaps)}장 빠짐 (오류 {codes})"
-        " — 대시보드 글 화면에서 '빠진 사진 다시 시도' 후에도 비어 있으면 "
+        f"[네이버 사진] {row_index}행 '{title}' 카드 이미지 {len(gaps)}장 빠짐 (오류 {codes})"
+        " — 대시보드 글 화면에서 '다시 시도' 후에도 비어 있으면 "
         "사진을 올리거나 '사진 없이 진행'을 누르세요"
     )
 

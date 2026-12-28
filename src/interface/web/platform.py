@@ -30,9 +30,8 @@ from src.infrastructure.browser.naver.adapter import (
     DEFAULT_PROFILE_DIR,
     NaverBrowserAdapter,
 )
-from src.infrastructure.browser.naver.ai_photos import omitted_prompts
-from src.infrastructure.browser.naver.images import pollinations_image_fn, title_thumbnail
-from src.infrastructure.browser.naver.photo_cache import DEFAULT_AI_PHOTO_DIR, PhotoCache
+from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos, omitted_prompts
+from src.infrastructure.browser.naver.photo_cache import DEFAULT_SLOT_PHOTO_DIR, PhotoCache
 from src.infrastructure.browser.selenium_adapter import SeleniumBrowserAdapter
 from src.infrastructure.config import Config
 from src.infrastructure.notification.null_adapter import NullNotificationAdapter
@@ -76,6 +75,15 @@ def resolve_platform(name: str, config: Config) -> PlatformProfile:
     raise ValueError(f"지원하지 않는 플랫폼: {name} (tistory 또는 naver)")
 
 
+def naver_photos(
+    directory: Path, failures: list[tuple[str, str]] | None = None,
+) -> NaverAiPhotos:
+    """준비·발행·미리보기가 함께 쓰는 카드 — 브랜드 문구까지 같아야 같은 이미지가 나온다."""
+    return NaverAiPhotos(
+        PhotoCache(directory), os.getenv("NAVER_THUMBNAIL_BRAND", ""), failures,
+    )
+
+
 def make_browser(
     profile: PlatformProfile,
     config: Config,
@@ -87,8 +95,8 @@ def make_browser(
 ) -> BrowserPort:
     """1건 수동 발행용 브라우저 — 다음 발행 대기 없음. draft_only는 임시저장 시험(네이버).
 
-    네이버 AI 사진은 대시보드에서 미리 만든 것(uploads/naver/ai)을 먼저 쓴다(#20).
-    photo_failures: 발행 중 보관본을 찾지 못한 사진(프롬프트, 오류 코드)을 받을 목록.
+    네이버 사진은 원고로 그린 카드이고, 사람이 올린 사진이 있으면 그것을 쓴다(#43).
+    photo_failures: 발행 중 그리지 못한 카드(키, 오류 코드)를 받을 목록.
     """
     if profile.name == "naver":
         return NaverBrowserAdapter(
@@ -101,11 +109,7 @@ def make_browser(
             omitted=partial(omitted_prompts, JsonPhotoCheckStore(
                 project_root / DEFAULT_PHOTO_CHECKS_PATH,
             )),
-            image_fn=pollinations_image_fn(
-                cache=PhotoCache(project_root / DEFAULT_AI_PHOTO_DIR),
-                failures=photo_failures,
-            ),
-            thumbnail_fn=partial(title_thumbnail, brand=os.getenv("NAVER_THUMBNAIL_BRAND", "")),
+            image_fn=naver_photos(project_root / DEFAULT_SLOT_PHOTO_DIR, photo_failures).image,
             photo_dir=str(project_root / DEFAULT_PHOTO_DIR),
         )
     credentials = Credentials(

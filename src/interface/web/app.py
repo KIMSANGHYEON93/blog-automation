@@ -62,8 +62,8 @@ MAX_CAPTURE_URL = 500
 AUTOMATION_GUARD = timedelta(minutes=20)  # 네이버 발행(사진 5장) 소요 시간보다 넉넉하게
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        # data: 이미지는 미리보기에 직접 올린 사진을 넣으려고(naver/preview.py)
-        # script-src 'self': 같은 출처 파일(static/copy.js, #20)만 — 인라인·외부는 막힌다
+        # data: 이미지는 미리보기에 사진과 카드를 넣으려고(naver/preview.py)
+        # script-src 'self': 인라인·외부 스크립트는 막힌다(지금 쓰는 스크립트는 없음)
         "default-src 'self'; img-src 'self' data:; script-src 'self'; object-src 'none'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
@@ -141,7 +141,7 @@ NON_WRITE_ENDPOINTS = frozenset({"login", "logout", "change_password"})
 IN_PROGRESS = frozenset({PostStatus.GENERATING, PostStatus.PUBLISHING, PostStatus.REVISING})
 
 JOB_LABELS = {"publish": "수동 발행", "draft": "임시저장 시험", "generate": "글 생성",
-              "revise": "수정 발행", "login": "다시 로그인", "photos": "AI 사진 미리 만들기"}
+              "revise": "수정 발행", "login": "다시 로그인", "photos": "카드 이미지 준비"}
 # 통합 대시보드(hub) 탭: (플랫폼, 표시 이름, 마운트 주소) — hub.py가 이 주소로 앱을 붙인다
 HUB_TABS = (("naver", "네이버", "/naver/"), ("tistory", "티스토리", "/tistory/"))
 
@@ -175,7 +175,7 @@ def create_app(
     generate_schedule: time | None = None,  # n8n 예약 생성 시각 — 근처의 '지금 생성'은 경고(#40)
     pause: PublishPause | None = None,
     auto_publish_time: time | None = None,  # 네이버 자동 발행 시각(#28) — 있으면 안내 문구
-    photo_desk: PhotoDesk | None = None,  # 네이버 AI 사진 미리 만들기·빠짐 표시(#20)
+    photo_desk: PhotoDesk | None = None,  # 네이버 카드 이미지 준비·빠짐 표시(#20)
 ) -> Flask:
     if len(secret_key) < 16:
         raise ValueError("secret_key는 16자 이상이어야 합니다")
@@ -743,8 +743,8 @@ def _register_photo_route(
             abort(409, description="발행·수정 중인 글에는 사진을 넣을 수 없습니다")
         flash("사진을 넣었습니다. 본문의 [[사진:…]] 줄이 사진 자리이고, "
               "줄을 옮기면 위치가 바뀝니다.", "success")
-        if on_uploaded is not None and on_uploaded(row_index):  # 빠진 AI 사진 표시 해제(#20)
-            flash("빠진 AI 사진 표시를 해제했습니다 — 이제 발행할 수 있습니다(자동 발행 대상).",
+        if on_uploaded is not None and on_uploaded(row_index):  # 빠진 카드 이미지 표시 해제(#20)
+            flash("빠진 카드 이미지 표시를 해제했습니다 — 이제 발행할 수 있습니다(자동 발행 대상).",
                   "success")
         if post.status == PostStatus.REVISION_PENDING:
             flash("발행된 글이라 수정대기로 바꿨습니다. "

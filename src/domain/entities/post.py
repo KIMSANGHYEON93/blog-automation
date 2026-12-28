@@ -66,7 +66,7 @@ class Post:
 
     @property
     def allows_ai_photos(self) -> bool:
-        """AI 사진을 만들어 붙여도 되는 글인지(photo_policy). 직접 올린 사진과는 무관하다."""
+        """카드 이미지를 만들어 붙여도 되는 글인지(photo_policy). 직접 올린 사진과는 무관하다."""
         return allows_ai_photos(self.content_type)
 
     @property

@@ -11,7 +11,8 @@ def card(body, heading="시작하기 전에 확인할 것"):
 
 def test_대표_카드는_제목과_키워드():
     cover = build_cover("커서 AI", "**커서 AI** 설치 가이드")
-    assert (cover.kind, cover.title, cover.keyword) == (CardKind.COVER, "커서 AI 설치 가이드", "커서 AI")
+    assert cover.kind is CardKind.COVER
+    assert (cover.title, cover.keyword) == ("커서 AI 설치 가이드", "커서 AI")
 
 
 @pytest.mark.parametrize("line", [
@@ -36,7 +37,8 @@ def test_긴_설명은_자르지_않고_이름만_남긴다():
 
 
 def test_목록_밖_줄글이_있으면_단서일_수_있어_이름만_쓴다():
-    made = card("- 회사 계정: 걱정 없이 써요.\n- 개인 계정: 기본 기능이에요.\n\n단, 관리자가 켜야 해요.")
+    listed = "- 회사 계정: 걱정 없이 써요.\n- 개인 계정: 기본 기능이에요."
+    made = card(f"{listed}\n\n단, 관리자가 켜야 해요.")
     assert made.items == (CardItem("회사 계정"), CardItem("개인 계정"))
 
 

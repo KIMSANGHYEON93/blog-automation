@@ -7,7 +7,7 @@ from src.domain.services.content_cards import build_card, build_cover
 from src.domain.services.experience_marker import strip_experience_placeholder
 from src.domain.value_objects.content_card import CardItem, CardKind, ContentCard
 from src.domain.value_objects.photo_check import PhotoSlot
-from src.infrastructure.browser.naver.card_renderer import is_decoration, missing_glyphs
+from src.infrastructure.browser.naver.card_renderer import is_invisible, missing_glyphs
 from src.infrastructure.browser.naver.content import split_sections
 
 MAX_IMAGES = 5  # 대표 1장 + 앞쪽 소제목 4곳
@@ -28,7 +28,8 @@ def plan_cards(keyword: str, title: str, markdown: str, allowed: bool) -> list[P
 
 
 def _drawable(card: ContentCard) -> ContentCard:
-    """이모지는 빼고, 글꼴에 없는 다른 글자가 있으면 네모로 나오지 않게 카드를 만들지 않는다."""
+    """글꼴에 없는 글자가 있으면 카드를 만들지 않는다. ❌·🚫처럼 지우면 뜻이 뒤집히는 기호와
+    장식 이모지를 가리지 않는다. 보이지 않는 결합 문자만 뺀다."""
     if card.kind is CardKind.NONE:
         return card
     texts = [card.keyword, card.title, card.heading, card.note]
@@ -36,7 +37,7 @@ def _drawable(card: ContentCard) -> ContentCard:
     missing = missing_glyphs("".join(texts))
     if not missing:
         return card
-    if not all(is_decoration(ch) for ch in missing):
+    if not all(is_invisible(ch) for ch in missing):
         return ContentCard(
             CardKind.NONE, card.keyword, card.heading, reason="글꼴에 없는 글자가 있음",
         )

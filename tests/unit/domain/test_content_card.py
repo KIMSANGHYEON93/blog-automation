@@ -1,7 +1,13 @@
 """원고 → 카드 추출(#43). 원고 문구만 쓰고, 조건을 버려 뜻을 넓히지 않는다."""
 import pytest
 
-from src.domain.services.content_cards import MAX_ITEMS, build_card, build_cover
+from src.domain.services.content_cards import (
+    MAX_DETAIL,
+    MAX_ITEMS,
+    MAX_NOTE,
+    build_card,
+    build_cover,
+)
 from src.domain.value_objects.content_card import CardItem, CardKind, ContentCard
 
 
@@ -31,21 +37,54 @@ def test_설명은_조건까지_문장_전체를_넣는다():
     assert card(f"- 백업: {full}\n- 계정: 필요해요.").items[0].detail == full
 
 
-def test_긴_설명은_자르지_않고_이름만_남긴다():
-    made = card("- 계정: " + "가입하면 체험을 줘요. " * 10 + "\n- 연결: 필요해요.")
-    assert made.items == (CardItem("계정"), CardItem("연결", "필요해요."))
+def test_긴_설명은_이름만_남기지_않고_카드를_비운다():
+    """이름만 남으면 '모든 기능 무료'처럼 설명 속 조건이 사라진다."""
+    detail = "가" * MAX_DETAIL
+    assert card(f"- 계정: {detail}\n- 연결: 필요해요.").items[0].detail == detail
+    made = card(f"- 모든 기능 무료: {detail}가\n- 연결: 필요해요.")
+    assert made.kind is CardKind.NONE and made.reason
 
 
-def test_목록_밖_줄글이_있으면_단서일_수_있어_이름만_쓴다():
-    listed = "- 회사 계정: 걱정 없이 써요.\n- 개인 계정: 기본 기능이에요."
-    made = card(f"{listed}\n\n단, 관리자가 켜야 해요.")
-    assert made.items == (CardItem("회사 계정"), CardItem("개인 계정"))
+@pytest.mark.parametrize("prose", [
+    "위 내용은 첫 1개월 동안만 해당돼요.", "유료 사용자일 때만 써요.", "관리자가 켜야 해요.",
+    "학생이라면 가능해요.", "베타 기간 기준이에요.",
+])
+@pytest.mark.parametrize("items", [
+    "- 모든 기능을 무료로\n- 저장도 무제한", "- 요금: 모든 기능이 무료예요.\n- 저장: 무제한이에요.",
+])
+@pytest.mark.parametrize("order", ["{prose}\n\n{items}", "{items}\n\n{prose}"])
+def test_목록_밖_줄글은_낱말을_가리지_않고_카드에_함께_싣는다(prose, items, order):
+    made = card(order.format(prose=prose, items=items))
+    assert made.kind is CardKind.LIST and made.note == prose
 
 
-def test_목록_밖_단서가_문장_항목의_범위를_좁히면_카드를_만들지_않는다():
-    items = "- 무제한으로 쓸 수 있어요.\n- 저장도 돼요."
-    assert card(f"유료 사용자에게만 해당돼요.\n\n{items}").kind is CardKind.NONE
-    assert card(f"핵심 내용을 정리합니다.\n\n{items}").kind is CardKind.LIST
+def test_목록_밖_줄글이_길어_못_실으면_카드를_비운다():
+    items = "- 모든 기능을 무료로\n- 저장도 무제한"
+    assert card(f"{items}\n\n{'가' * MAX_NOTE}").kind is CardKind.LIST
+    assert card(f"{items}\n\n{'가' * (MAX_NOTE + 1)}").kind is CardKind.NONE
+
+
+@pytest.mark.parametrize("extra", [
+    "| 조건 | 첫 달 |\n|---|---|", "> 첫 달만 무료예요.", "```\n첫 달만 무료\n```",
+])
+def test_카드에_옮길_수_없는_표나_인용이_섞이면_비운다(extra):
+    assert card(f"- 모든 기능을 무료로\n- 저장도 무제한\n\n{extra}").kind is CardKind.NONE
+
+
+def test_단계_앞_줄글도_카드에_싣고_길면_비운다():
+    steps = "### 1단계 무료로 만들기\n글\n### 2단계 내보내기\n글"
+    made = card(f"첫 달 동안만 되는 방법이에요.\n\n{steps}", "단계별로 따라하기")
+    assert made.kind is CardKind.STEPS and made.note == "첫 달 동안만 되는 방법이에요."
+    assert card("가" * (MAX_NOTE + 1) + f"\n\n{steps}", "단계별").kind is CardKind.NONE
+
+
+def test_문장으로_단정하는_소제목은_본문_조건이_빠지므로_비운다():
+    assert card("### 모든 기능이 무료예요\n첫 달만요.\n### 저장도 돼요\n글").kind is CardKind.NONE
+
+
+def test_캡처_출처_줄은_카드에_싣지_않는다():
+    made = card("- 가\n- 나\n\n[[사진:a.jpg]]\n출처: https://a.b/c (캡처 2026-12-28)")
+    assert made.kind is CardKind.LIST and made.note == ""
 
 
 def test_기준일_단서는_카드에_함께_싣는다():
@@ -63,13 +102,11 @@ def test_설명_없는_문장_항목은_전체를_쓴다():
     )
 
 
-def test_하위_목록이_있으면_이름만_쓴다():
-    made = card("- 주요 요금제 옵션\n  - Basic: 월 10달러\n- 계정: 구글 계정이 필요해요.")
-    assert made.items[0] == CardItem("주요 요금제 옵션")
-
-
-def test_하위_목록이_단서인_문장은_카드를_만들지_않는다():
-    made = card("- 무료로 쓸 수 있어요.\n  - 단, 하루 3회까지예요.\n- 계정: 필요해요.")
+@pytest.mark.parametrize("item", [
+    "- 주요 요금제 옵션\n  - Basic: 월 10달러", "- 무료로 쓸 수 있어요.\n  - 단, 하루 3회까지예요.",
+])
+def test_하위_목록은_카드에_실을_수_없어_비운다(item):
+    made = card(f"{item}\n- 계정: 필요해요.")
     assert made.kind is CardKind.NONE and made.reason
 
 

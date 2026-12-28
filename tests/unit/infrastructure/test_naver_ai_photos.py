@@ -11,7 +11,6 @@ import pytest
 import requests
 from PIL import Image
 
-from src.domain.value_objects.content_card import ContentCard
 from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap
 from src.infrastructure.browser.naver import ai_photos
 from src.infrastructure.browser.naver.adapter import NaverBrowserAdapter
@@ -91,12 +90,11 @@ class TestSameCard:
             photos.prepare(slot)
             photos.image(slot.prompt)
 
-    def test_이모지는_빼고_그_밖에_없는_글자가_있으면_비운다(self, tmp_path):
-        body = "도입\n\n## 준비\n\n- 계정 😀\n- 연결\n\n## 정리\n\n- \U0001215f\n- 끝"
-        slots = _photos(tmp_path).plan("키워드", "제목 🎉", body, True)
-        assert ContentCard.from_key(slots[0].prompt).title == "제목"
-        assert ContentCard.from_key(slots[1].prompt).items[0].name == "계정"
-        assert slots[2].empty_reason == "글꼴에 없는 글자가 있음"
+    def test_글꼴에_없는_글자가_있는_자리만_비운다(self, tmp_path):
+        body = "도입\n\n## 준비\n\n- 계정 😀\n- 연결\n\n## 정리\n\n- 시작\n- 끝"
+        slots = _photos(tmp_path).plan("키워드", "제목", body, True)
+        assert [bool(slot.empty_reason) for slot in slots] == [False, True, False]
+        assert slots[1].empty_reason == "글꼴에 없는 글자가 있음"
 
 
 class TestUploadsFirst:

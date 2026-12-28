@@ -71,9 +71,9 @@ def missing_glyphs(text: str) -> str:
     return "".join(ch for ch in dict.fromkeys(text) if not ch.isspace() and not _has_glyph(ch))
 
 
-def is_decoration(ch: str) -> bool:
-    """빼도 문구가 바뀌지 않는 그림 글자(이모지와 그 결합 문자)."""
-    return unicodedata.category(ch) in {"So", "Sk", "Mn", "Cf"}
+def is_invisible(ch: str) -> bool:
+    """혼자서는 보이지 않아 빼도 문구가 같은 문자(이모지 모양 선택자·너비 없는 문자)."""
+    return unicodedata.category(ch) == "Cf" or ch in "\ufe0e\ufe0f"
 
 
 @lru_cache(maxsize=4096)
@@ -94,10 +94,8 @@ def render_card(card: ContentCard, brand: str = "") -> bytes:
     for shape, xy, fill, radius in layout.shapes:
         if shape == "box":
             draw.rounded_rectangle(xy, radius, fill=fill)
-        elif shape == "circle":
-            draw.ellipse(xy, fill=fill)
         else:
-            draw.line(xy, fill=fill, width=radius, joint="curve")
+            draw.ellipse(xy, fill=fill)
     for text in layout.texts:
         draw.text((text.x, text.y), text.text, font=text.font, fill=text.fill, anchor=text.anchor)
     out = io.BytesIO()
@@ -175,10 +173,8 @@ def _item(layout: Layout, item: CardItem, top: float) -> float:
         layout.shapes.append(("circle", (92, middle - 38, 168, middle + 38), YELLOW, 0))
         layout.texts.append(Text(130, middle, item.number, _font(EXTRA_BOLD, 42), NAVY, "mm"))
     else:
-        layout.shapes.append(("box", (104, top + 34, 156, top + 86), YELLOW, 12))
-        layout.shapes.append(
-            ("line", (116, top + 60, 127, top + 72, 145, top + 48), NAVY, 7),
-        )
+        # 체크 표시는 '하지 말 것' 항목도 권장으로 읽히게 한다 — 뜻이 없는 점을 쓴다
+        layout.shapes.append(("circle", (118, top + 48, 142, top + 72), YELLOW, 0))
     return bottom
 
 

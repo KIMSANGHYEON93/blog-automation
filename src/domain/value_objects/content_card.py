@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 
 # 카드 모양을 바꾸면 올린다 — 키(자리 계획 지문)가 바뀌어 준비를 다시 확인한다
-CARD_VERSION = 1
+CARD_VERSION = 2
 
 
 class CardKind(str, Enum):
@@ -30,7 +30,7 @@ class ContentCard:
     heading: str = ""  # 카드가 붙는 소제목. 대표 카드는 빈 문자열
     title: str = ""  # 대표 카드의 글 제목
     items: tuple[CardItem, ...] = ()
-    note: str = ""  # 원고의 '※' 단서 줄
+    note: str = ""  # 목록 밖 줄글과 '※' 단서 줄
     reason: str = ""  # NONE일 때 카드를 만들지 않은 이유
 
     def key(self) -> str:

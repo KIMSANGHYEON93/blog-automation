@@ -27,9 +27,10 @@ from src.interface.web import __main__ as web_main
 
 BODY = "## 본문\n" + "x" * 3000
 # 카드가 다섯 장(대표 + 소제목 4) 나오는 본문
+# 길이는 카드를 만들지 않는 여섯 번째 구간으로 채운다 — 긴 줄글이 목록과 섞이면 카드가 비워진다
 FIVE = "도입" + "".join(
-    f"\n## 제목{i}\n\n- 가{i}\n- 나{i}\n\n" + "x" * 800 for i in range(4)
-)
+    f"\n## 제목{i}\n\n- 가{i}\n- 나{i}\n" for i in range(4)
+) + "\n## 긴 글\n\n" + "x" * 3200
 URL = "https://blog.naver.com/sangpedia/1"
 
 

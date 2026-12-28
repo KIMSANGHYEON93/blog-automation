@@ -245,3 +245,50 @@ def test_preflight_reports_exact_conflicts_without_writes(problem):
     with pytest.raises(ValueError, match=expected):
         d.update_dashboard_tab(book, d.compute_status_counts([]), {}, {}, {}, weeks)
     assert sheet.method_calls == [call.get_all_values(value_render_option="FORMULA")]
+
+
+def test_잠금으로_건너뛴_날에는_마지막_유효_표본의_측정일을_표시한다(tmp_path):
+    def log(day, text):
+        (tmp_path / f"check_index_202612{day}_140003.log").write_text(text, encoding="utf-8")
+
+    log(18, "2026-12-18 14:03:00 최근 60일 발행 글 색인: 39/50건")
+    log(19, "2026-12-19 14:07:23 최근 60일 발행 글 색인: 44/50건")
+    log(20, "2026-12-20 14:05:00 최근 60일 발행 글 색인: 0/0건")
+    log(21, "2026-12-21 14:05:00 최근 60일 발행 글 색인: 51/50건")
+    log(22, "[SKIP] 다른 파이프라인 실행 중 — check_index 스킵")
+    log(23, "2026-12-23 14:05:00 최근 60일 발행 글 색인: 50/50건")
+    assert d.index_sample(tmp_path, NOW) == "2026-12-19 최근 60일 발행 표본 44/50"
+
+
+def test_같은_로그의_미래_기록과_빈_표본을_건너뛰고_0건_색인을_인정한다(tmp_path):
+    (tmp_path / "check_index_20261222_140003.log").write_text(
+        "2026-12-22 14:01:00 최근 60일 발행 글 색인: 0/50건\n"
+        "2026-12-22 14:02:00 최근 60일 발행 글 색인: 0/0건\n"
+        "2026-12-22 16:00:00 최근 60일 발행 글 색인: 10/50건\n",
+        encoding="utf-8",
+    )
+    assert d.index_sample(tmp_path, NOW) == "2026-12-22 최근 60일 발행 표본 0/50"
+
+
+def test_검증통과율은_저장된_최종_판정만_집계한다():
+    rows = []
+    for raw in ('{"passed": true}', '{"passed": false, "is_accurate": true, "is_logical": true}',
+                '{"passed": "true"}', '{"passed": 1}', '{"unknown": true}', "", "invalid"):
+        row = post(START) + ["", "", "", raw]
+        rows.append(row)
+    weeks = d.compute_weekly_kpi(rows, as_of=NOW)
+    assert weeks[0]["verified_rate"] == "50%"
+    assert weeks[1]["verified_rate"] == "-"
+
+
+@pytest.mark.parametrize(("inner", "expected"), [
+    ({"is_accurate": True, "is_logical": True}, True),
+    ({"is_accurate": True, "is_logical": False}, False),
+    ({"is_accurate": "false", "is_logical": True}, None),
+    ({"unknown": True}, None),
+])
+def test_이전_검증_형식도_명시적_참거짓만_인정한다(inner, expected):
+    import json
+
+    raw = json.dumps({"content": [{"text": json.dumps(inner)}]})
+    assert d.is_verified_pass(raw) is expected

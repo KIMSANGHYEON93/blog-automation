@@ -282,26 +282,33 @@ def aggregate_gsc_by_week(
 
 
 def is_verified_pass(verified_raw: str) -> bool | None:
-    """Haiku검증 JSON에서 통과 여부 판단. 데이터 없으면 None."""
-    if not verified_raw:
-        return None
+    """W열의 최종 판정 또는 이전 응답 형식을 읽는다. 알 수 없는 값은 집계에서 뺀다."""
     try:
         outer = json.loads(verified_raw)
-        if not isinstance(outer, dict):
-            return None
-        # content[0].text 안에 실제 검증 결과 JSON이 있음
-        content = outer.get("content", [])
-        for c in content:
-            text = c.get("text", "")
-            if not text:
-                continue
-            inner = json.loads(text)
-            if isinstance(inner, dict):
-                acc = inner.get("is_accurate", False)
-                log = inner.get("is_logical", False)
-                return bool(acc and log)
-    except (json.JSONDecodeError, TypeError, KeyError):
-        pass
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(outer, dict):
+        return None
+    if "passed" in outer:
+        passed = outer["passed"]
+        return passed if isinstance(passed, bool) else None
+
+    # 이전 형식은 content[].text 안에 정확성과 논리성 판정을 저장했다.
+    content = outer.get("content")
+    if not isinstance(content, list):
+        return None
+    for item in content:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        try:
+            inner = json.loads(item["text"])
+        except ValueError:
+            continue
+        if isinstance(inner, dict):
+            accurate = inner.get("is_accurate")
+            logical = inner.get("is_logical")
+            if isinstance(accurate, bool) and isinstance(logical, bool):
+                return accurate and logical
     return None
 
 
@@ -420,26 +427,25 @@ def completed_window(as_of: datetime) -> tuple[datetime, datetime]:
 
 
 def index_sample(log_dir: Path, as_of: datetime) -> str:
-    """최신 점검의 최근 60일 발행 표본만 표시한다."""
+    """기준 시각까지 유효한 가장 최근 표본에 실제 측정일을 붙인다."""
     cutoff = as_of.strftime("check_index_%Y%m%d_%H%M%S.log")
-    logs = sorted(p for p in log_dir.glob("check_index_????????_??????.log") if p.name <= cutoff)
-    if not logs:
-        return "표본 미수집"
-    try:
-        lines = logs[-1].read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError):
-        return "표본 읽기 실패"
-    for line in reversed(lines):
-        match = re.search(
-            r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*최근 60일 발행 글 색인: (\d+)/(\d+)건",
-            line,
-        )
-        if match:
+    logs = log_dir.glob("check_index_????????_??????.log")
+    for path in sorted((p for p in logs if p.name <= cutoff), reverse=True):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        for line in reversed(lines):
+            match = re.search(
+                r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*최근 60일 발행 글 색인: (\d+)/(\d+)건",
+                line,
+            )
+            if not match:
+                continue
             stamp, yes, checked = match.groups()
             when = parse_datetime(stamp)
             if when and when <= as_of and 0 <= int(yes) <= int(checked) and int(checked):
                 return f"{stamp[:10]} 최근 60일 발행 표본 {yes}/{checked}"
-            break
     return "표본 미수집"
 
 

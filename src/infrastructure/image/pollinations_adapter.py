@@ -50,21 +50,9 @@ class ImageFetchError(RuntimeError):
         self.code = code
 
 
-def safe_photo_error(exc: Exception) -> str:
-    """로그 및 사진 점검 기록에는 고정 문구와 HTTP 상태만 허용한다."""
-    if isinstance(exc, ImageFetchError) and isinstance(exc.code, str):
-        code = exc.code
-        if code in {"시간 초과", "연결 실패", "이미지 아님", "이미지 크기 이상",
-                    "HTTP 오류", "요청 간격"}:
-            return code
-        if len(code) == 3 and code.isascii() and code.isdigit() and 400 <= int(code) <= 599:
-            return code
-    return "사진 요청 오류"
-
-
 def fetch_image(
     prompt: str, api_key: str = "", seed: int = 0,
-    width: int = 1024, height: int = 576, model: str = _DEFAULT_MODEL, *, retry_free: bool = False,
+    width: int = 1024, height: int = 576, model: str = _DEFAULT_MODEL,
 ) -> tuple[bytes, str]:
     """이미지 바이트와 받은 주소. 인증 경로의 401·402·403은 키 없는 주소로 한 번 더.
 
@@ -77,9 +65,7 @@ def fetch_image(
         attempts.append((f"{_BASE_URL}/{encoded}?{query}",
                          {"Authorization": f"Bearer {api_key}"}))
     attempts.append((f"{_FREE_URL}/{encoded}?{query}&nologo=true", {}))
-    if retry_free:
-        attempts.append(attempts[-1])
-    for i, (url, headers) in enumerate(attempts):
+    for url, headers in attempts:
         route = "인증 경로" if headers else "키 없는 대체 경로"
         if not headers and not FREE_INTERVAL.acquire():
             raise ImageFetchError("요청 간격", "무료 사진 요청 차례를 확보하지 못했습니다")
@@ -97,8 +83,6 @@ def fetch_image(
                 continue
             logger.warning("Pollinations %s HTTP %d", route, status)
             if not headers and status == 402:
-                if i + 1 < len(attempts):
-                    continue
                 raise ImageFetchError("요청 간격", f"Pollinations {route} HTTP 402") from None
             raise ImageFetchError(str(status), f"Pollinations {route} HTTP {status}") from None
         except requests.Timeout:

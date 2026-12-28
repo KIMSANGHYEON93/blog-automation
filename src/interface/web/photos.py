@@ -1,9 +1,7 @@
-"""네이버 글 화면 'AI 사진'(#20) — 미리 만들기, 빠진 자리 프롬프트 복사·자리별 사진 올리기,
-'사진 없이 진행'.
+"""네이버 글 화면 '카드 이미지'(#20, #43) — 준비, 만들지 못한 자리별 사진 올리기, '사진 없이 진행'.
 
-미리 만들기는 작업 실행기(kind 'photos')로 돌린다 — 사진 5장에 약 5분이 걸린다.
-CSRF는 app의 before_request가 모든 POST에 검사한다. 복사 버튼은 static/copy.js(CSP script-src
-'self') — 스크립트가 없어도 프롬프트 칸은 읽기 전용 글상자라 길게 눌러 복사할 수 있다.
+준비는 작업 실행기(kind 'photos')로 돌린다.
+CSRF는 app의 before_request가 모든 POST에 검사한다.
 """
 from __future__ import annotations
 
@@ -33,7 +31,7 @@ class PhotoDesk:
         if not post.body_markdown:
             return None
         return self.gate.status_of(
-            post.row_index, post.keyword, post.body_markdown, post.ai_photos,
+            post.row_index, post.keyword, post.title, post.body_markdown, post.ai_photos,
         )
 
     def resolve_upload(self, row_index: int) -> bool:

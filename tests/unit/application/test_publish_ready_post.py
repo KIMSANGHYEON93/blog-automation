@@ -292,7 +292,7 @@ def _unprepared() -> PhotoStatus:
 def _gaps(*codes: str, attempts: int = 1) -> PhotoStatus:
     gaps = tuple(PhotoGap("h", f"p{i}", c) for i, c in enumerate(codes))
     check = PhotoCheck("fp", gaps, attempts=attempts)
-    return PhotoStatus(5, check, (f"AI 사진 {len(codes)}장 빠짐",))
+    return PhotoStatus(5, check, (f"카드 이미지 {len(codes)}장 빠짐",))
 
 
 def _ready() -> PhotoStatus:
@@ -310,10 +310,10 @@ class _FakePreparer:
         if row_index in self.fail:
             self.gate.by_row[row_index] = _gaps(self.fail[row_index])
             return ManualPublishResult.failed(
-                row_index, f"AI 사진 4/5장 준비, 1장 빠짐(오류 {self.fail[row_index]})",
+                row_index, f"카드 이미지 4/5장 준비, 1장 빠짐(오류 {self.fail[row_index]})",
             )
         self.gate.by_row[row_index] = _ready()
-        return ManualPublishResult(ManualPublishOutcome.PREPARED, row_index, "AI 사진 5장")
+        return ManualPublishResult(ManualPublishOutcome.PREPARED, row_index, "카드 이미지 5장")
 
     @property
     def rows(self) -> list[int]:
@@ -335,7 +335,7 @@ def _run_with_photos(posts, gate, preparer, daily_limit=1):
 
 
 class TestPhotoPreparation:
-    """#28 결정 A: 고른 글의 AI 사진을 먼저 만든다. 실패하면 알리고 다음 글로(게이트 유지)."""
+    """#28 결정 A: 고른 글의 카드 이미지를 먼저 만든다. 실패하면 알리고 다음 글로(게이트 유지)."""
 
     def test_사진을_미리_만들지_않은_글은_먼저_만들고_발행한다(self):
         gate = _FakeGate({2: _unprepared()})
@@ -548,7 +548,7 @@ class TestNothingReadyWarning:
         result, _, notifier, _ = _run_full([_post(2, "OAuth 개념")], gate=gate, preparer=preparer)
 
         assert result is None
-        assert len(notifier.sent) == 1 and "AI 사진 준비 실패" in notifier.sent[0][0]
+        assert len(notifier.sent) == 1 and "카드 이미지 준비 실패" in notifier.sent[0][0]
 
     def test_막힌_글은_로그에_사유를_남긴다(self, caplog):
         with caplog.at_level("INFO"):

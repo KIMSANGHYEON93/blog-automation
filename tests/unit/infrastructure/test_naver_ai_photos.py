@@ -1,25 +1,29 @@
-"""네이버 AI 사진 미리 만들기(#20) — 자리 계획·저장·실패 코드, 그리고 본문에 프롬프트가 없음."""
+"""네이버 카드 이미지(#20, #43) — 준비·발행·미리보기가 같은 카드, 올린 사진 우선, 실패 코드."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
+import re
 
 import pytest
 import requests
 from PIL import Image
 
-from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap, PhotoSlot
-from src.infrastructure.browser.naver import images
+from src.domain.value_objects.photo_check import PhotoCheck, PhotoGap
+from src.infrastructure.browser.naver import ai_photos
 from src.infrastructure.browser.naver.adapter import NaverBrowserAdapter
-from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos, plan_ai_photos
-from src.infrastructure.browser.naver.photo_cache import PhotoCache
+from src.infrastructure.browser.naver.ai_photos import NaverAiPhotos
+from src.infrastructure.browser.naver.photo_cache import DEFAULT_SLOT_PHOTO_DIR, PhotoCache
 from src.infrastructure.browser.naver.preview import build_preview_html
 from src.infrastructure.image import pollinations_adapter as pa
 from src.infrastructure.image.pollinations_adapter import ImageFetchError
 from src.infrastructure.persistence.json_photo_checks import JsonPhotoCheckStore
 from tests.unit.infrastructure.test_naver_adapter import _post, calls  # noqa: F401 — 픽스처
 
-BODY = "도입\n\n## 설치 방법\n\n본문 1\n\n## 요금\n\n<!-- 사진: a laptop on a desk -->\n본문 2"
+BODY = "도입\n\n## 설치 방법\n\n- 하나\n- 둘\n\n" \
+       "## 요금\n\n<!-- 사진: a laptop on a desk -->\n본문 2"
 
 
 @pytest.fixture(autouse=True)
@@ -27,111 +31,161 @@ def _isolated_interval(monkeypatch, tmp_path):
     monkeypatch.setattr(pa, "FREE_INTERVAL", pa.FreeImageInterval(tmp_path / "interval"))
 
 
-def _jpeg() -> bytes:
+def _jpeg(color: str = "red") -> bytes:
     out = io.BytesIO()
-    Image.new("RGB", (8, 8), "red").save(out, "JPEG")
+    Image.new("RGB", (64, 36), color).save(out, "JPEG")
     return out.getvalue()
 
 
-class TestPlan:
-    def test_자리와_프롬프트가_발행기와_같다(self, calls):  # noqa: F811
-        seen: list[str] = []
+def _photos(tmp_path, failures=None) -> NaverAiPhotos:
+    return NaverAiPhotos(PhotoCache(tmp_path / "slots"), "브랜드", failures)
 
-        def image_fn(prompt):
-            seen.append(prompt)
-            return None
 
-        NaverBrowserAdapter("myblog", draft_only=False, image_fn=image_fn,
-                            thumbnail_fn=lambda t, d, k: d).publish(_post(BODY))
+def _same_color(data: bytes, color: tuple[int, int, int]) -> bool:
+    pixel = Image.open(io.BytesIO(data)).convert("RGB").getpixel((2, 2))
+    return all(abs(a - b) <= 6 for a, b in zip(pixel, color))
 
-        slots = plan_ai_photos("키워드", BODY, allows_ai_photos=True)
-        assert [s.prompt for s in slots] == seen
+
+class TestSameCard:
+    """준비·발행기·미리보기가 같은 카드를 쓴다."""
+
+    def test_발행기와_미리보기가_붙이는_파일이_같다(self, calls, tmp_path):  # noqa: F811
+        photos = _photos(tmp_path)
+        slots = photos.plan("키워드", "제목", BODY, True)
         assert [s.heading for s in slots] == ["", "설치 방법", "요금"]
-        assert "a laptop on a desk" in slots[2].prompt
+        assert all(photos.prepare(slot) == "" for slot in slots)
 
-    def test_템빨_글은_자리가_없다(self):
-        assert plan_ai_photos("키워드", BODY, allows_ai_photos=False) == []
+        NaverBrowserAdapter("myblog", draft_only=False, image_fn=photos.image).publish(_post(BODY))
+        pasted = [c[1] for c in calls if c[0] == "image"]
+        assert len(pasted) == 2  # 대표 + 설치 방법. 줄글인 '요금'은 비운다
 
+        html = build_preview_html("키워드", BODY, title="제목", image_fn=photos.image)
+        shown = [base64.b64decode(x) for x in re.findall(r"data:image/jpeg;base64,([^\"]+)", html)]
+        assert shown == pasted
+        assert "요금 · 카드 없음(목록이나 소제목이 없음)" in html
 
-class TestPromptNeverInBody:
-    """요구 5: 프롬프트는 대시보드에만 — 발행 본문과 미리보기에 들어가지 않는다."""
-
-    def test_사진_생성이_실패해도_붙이는_본문에_프롬프트가_없다(self, calls):  # noqa: F811
-        NaverBrowserAdapter("myblog", draft_only=False, image_fn=lambda p: None,
-                            thumbnail_fn=lambda t, d, k: d).publish(_post(BODY))
+    def test_카드_키가_본문에_들어가지_않는다(self, calls, tmp_path):  # noqa: F811
+        photos = _photos(tmp_path)
+        NaverBrowserAdapter("myblog", draft_only=False, image_fn=photos.image).publish(_post(BODY))
         pasted = "".join(c[1] for c in calls if c[0] == "body")
-        assert pasted  # 본문은 붙었다
-        for slot in plan_ai_photos("키워드", BODY, allows_ai_photos=True):
-            assert slot.prompt not in pasted
-        assert "blog illustration" not in pasted
+        html = build_preview_html("키워드", BODY, title="제목")
+        assert pasted
+        for slot in photos.plan("키워드", "제목", BODY, True):
+            assert slot.prompt not in pasted and slot.prompt not in html
+        assert '"kind"' not in pasted and "a laptop on a desk" not in pasted + html
 
-    def test_미리보기에도_프롬프트가_없다(self):
-        html = build_preview_html("키워드", BODY)
-        for slot in plan_ai_photos("키워드", BODY, allows_ai_photos=True):
-            assert slot.prompt not in html
-        assert "blog illustration" not in html
+    def test_템빨_글은_자리가_없다(self, tmp_path):
+        assert _photos(tmp_path).plan("키워드", "제목", BODY, False) == []
+
+    def test_외부_요청을_하지_않는다(self, tmp_path, monkeypatch):
+        import socket
+
+        def blocked(*args, **kwargs):
+            raise AssertionError("네이버 카드는 외부 요청을 하지 않는다")
+
+        monkeypatch.setattr(pa.requests, "get", blocked)
+        monkeypatch.setattr(socket.socket, "connect", blocked)
+        photos = _photos(tmp_path)
+        for slot in photos.plan("키워드", "제목", BODY, True):
+            photos.prepare(slot)
+            photos.image(slot.prompt)
+
+    def test_글꼴에_없는_글자가_있는_자리만_비운다(self, tmp_path):
+        body = "도입\n\n## 준비\n\n- 계정 😀\n- 연결\n\n## 정리\n\n- 시작\n- 끝"
+        slots = _photos(tmp_path).plan("키워드", "제목", body, True)
+        assert [bool(slot.empty_reason) for slot in slots] == [False, True, False]
+        assert slots[1].empty_reason == "글꼴에 없는 글자가 있음"
+
+
+class TestUploadsFirst:
+    def _slots(self, photos):
+        return photos.plan("키워드", "제목", BODY, True)
+
+    def test_올린_사진이_카드보다_우선한다(self, tmp_path):
+        photos = _photos(tmp_path)
+        _, setup, _ = self._slots(photos)
+        assert photos.accept_upload(setup.prompt, _jpeg("blue"))
+        assert _same_color(photos.image(setup.prompt), (0, 0, 255))
+
+    def test_본문을_고쳐도_올린_사진은_그_소제목에_남는다(self, tmp_path):
+        photos = _photos(tmp_path)
+        photos.accept_upload(self._slots(photos)[1].prompt, _jpeg("blue"))
+        edited = photos.plan("키워드", "새 제목", BODY.replace("- 둘", "- 셋"), True)[1]
+        assert _same_color(photos.image(edited.prompt), (0, 0, 255))
+
+    def test_대표_자리에_올리면_제목을_얹는다(self, tmp_path):
+        photos = _photos(tmp_path)
+        cover = self._slots(photos)[0]
+        photos.accept_upload(cover.prompt, _jpeg("blue"))
+        image = photos.image(cover.prompt)
+        assert _same_color(image, (0x14, 0x21, 0x3D))  # 왼쪽은 제목을 얹는 남색 판
+        assert Image.open(io.BytesIO(image)).size == (64, 36)
+
+    def test_카드가_없는_자리도_올린_사진이_있으면_비우지_않는다(self, tmp_path):
+        photos = _photos(tmp_path)
+        empty = self._slots(photos)[2]
+        assert empty.empty_reason and photos.image(empty.prompt) is None
+        photos.accept_upload(empty.prompt, _jpeg("blue"))
+        assert self._slots(photos)[2].empty_reason == ""
+        assert photos.image(empty.prompt)
+
+    def test_이미지가_아니면_보관하지_않는다(self, tmp_path):
+        photos = _photos(tmp_path)
+        cover = self._slots(photos)[0]
+        assert not photos.accept_upload(cover.prompt, b"not an image")
+        assert not list(tmp_path.rglob("*.jpg"))
+
+    def test_예전_보관_폴더의_Pollinations_사진은_쓰지_않는다(self, tmp_path):
+        """예전 파일은 프롬프트 해시 이름이라, 새 폴더에 그대로 옮겨도 찾지 않는다."""
+        photos = _photos(tmp_path)
+        slots = self._slots(photos)
+        before = [photos.image(s.prompt) for s in slots]
+        old = hashlib.sha256(b"wide illustration, topic: x").hexdigest()[:24] + ".jpg"
+        for folder in ("ai", "slots"):
+            (tmp_path / folder).mkdir()
+            (tmp_path / folder / old).write_bytes(_jpeg("red"))
+        assert [photos.image(s.prompt) for s in slots] == before
+        assert DEFAULT_SLOT_PHOTO_DIR != "uploads/naver/ai"
+
+
+class TestFailure:
+    def _broken(self, monkeypatch, error):
+        def broken(*args):
+            raise error
+        monkeypatch.setattr(ai_photos, "render_card", broken)
+
+    def test_그리지_못하면_안전한_코드만_남긴다(self, tmp_path, monkeypatch, caplog):
+        self._broken(monkeypatch, ValueError("marker-secret"))
+        failures: list[tuple[str, str]] = []
+        photos = _photos(tmp_path, failures)
+        cover, _, empty = photos.plan("키워드", "제목", BODY, True)
+        assert photos.prepare(cover) == ai_photos.CARD_ERROR
+        assert photos.image(cover.prompt) is None
+        assert failures == [(cover.prompt, ai_photos.CARD_ERROR)]
+        assert "marker-secret" not in caplog.text
+        assert photos.prepare(empty) == "" and photos.image(empty.prompt) is None
+        assert len(failures) == 1  # 비우는 자리는 실패가 아니다
+
+    def test_글꼴을_읽지_못하면_준비는_코드_발행은_중단(self, tmp_path, monkeypatch, calls):  # noqa: F811
+        self._broken(monkeypatch, OSError("no font"))
+        photos = _photos(tmp_path)
+        cover = photos.plan("키워드", "제목", BODY, True)[0]
+        assert photos.prepare(cover) == ai_photos.CARD_ERROR
+        result = NaverBrowserAdapter(
+            "myblog", draft_only=False, image_fn=photos.image).publish(_post(BODY))
+        assert not result.success and not any(c[0] == "publish" for c in calls)
 
 
 class TestPhotoCache:
     def test_저장하고_다시_읽는다(self, tmp_path):
-        cache = PhotoCache(tmp_path / "ai")
+        cache = PhotoCache(tmp_path / "slots")
         assert cache.load("p") is None
         cache.store("p", b"jpeg")
         assert cache.load("p") == b"jpeg"
 
-    def test_파일_이름은_프롬프트_해시라_경로를_벗어나지_않는다(self, tmp_path):
-        cache = PhotoCache(tmp_path)
-        path = cache.path("../../etc/passwd")
+    def test_파일_이름은_해시라_경로를_벗어나지_않는다(self, tmp_path):
+        path = PhotoCache(tmp_path).path("../../etc/passwd")
         assert path.parent == tmp_path and path.suffix == ".jpg"
-
-
-class TestImageFn:
-    def test_저장된_사진이_있으면_받지_않는다(self, tmp_path, monkeypatch):
-        cache = PhotoCache(tmp_path)
-        cache.store("p", b"cached")
-        monkeypatch.setattr(images, "fetch_image", _boom)
-        assert images.pollinations_image_fn("", cache=cache)("p") == b"cached"
-
-    def test_보관본이_없어도_발행은_기다리거나_요청하지_않는다(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(images, "fetch_image", _boom)
-        monkeypatch.setattr(pa.FREE_INTERVAL, "acquire", _boom)
-        failures = []
-        assert images.pollinations_image_fn("k", PhotoCache(tmp_path), failures)("p") is None
-        assert failures == [("p", "사진 보관본 없음")]
-
-    def test_미리_만들기에서_이미지_아닌_응답은_거부한다(self, monkeypatch):
-        monkeypatch.setattr(images, "fetch_image", lambda *a, **kw: (b"not image", "u"))
-        with pytest.raises(ImageFetchError) as error:
-            images.pollinations_fetch("")("p")
-        assert error.value.code == "이미지 아님"
-
-
-def _boom(*args, **kwargs):
-    raise AssertionError("받으면 안 된다")
-
-
-class TestNaverAiPhotos:
-    def test_있으면_성공_없으면_받아서_저장_실패면_코드(self, tmp_path):
-        cache = PhotoCache(tmp_path)
-        cache.store("cached", b"x")
-        fetched: list[str] = []
-
-        def fetch(prompt):
-            fetched.append(prompt)
-            if prompt == "bad":
-                raise ImageFetchError("402", "no credit")
-            return b"new"
-
-        photos = NaverAiPhotos(fetch, cache)
-        assert photos.prepare(PhotoSlot("", "cached")) == ""
-        assert photos.prepare(PhotoSlot("h", "good")) == ""
-        assert photos.prepare(PhotoSlot("h", "bad")) == "402"
-        assert fetched == ["good", "bad"]
-        assert cache.load("good") == b"new"
-
-    def test_계획은_plan_ai_photos(self, tmp_path):
-        photos = NaverAiPhotos(lambda p: b"", PhotoCache(tmp_path))
-        assert photos.plan("키워드", BODY, True) == plan_ai_photos("키워드", BODY, True)
 
 
 class TestFetchErrorCodes:
@@ -251,63 +305,3 @@ class TestConcurrentWrites:
         cache.store("p", b"jpeg")
         assert cache.load("p") == b"jpeg"
         assert [f.name for f in tmp_path.iterdir() if f.suffix != ".tmp"] == [cache.path("p").name]
-
-
-class TestAcceptUpload:
-    """빈 자리에 올린 사진 — 그 자리 프롬프트로 보관해 발행이 AI 사진 대신 쓴다."""
-
-    def _photos(self, tmp_path):
-        def no_fetch(prompt):
-            raise AssertionError("올린 사진은 받지 않는다")
-        cache = PhotoCache(tmp_path)
-        return NaverAiPhotos(no_fetch, cache), cache
-
-    def test_올린_사진을_JPEG로_보관하고_미리_만들기가_다시_받지_않는다(self, tmp_path):
-        photos, cache = self._photos(tmp_path)
-        png = io.BytesIO()
-        Image.new("RGB", (16, 9), "blue").save(png, "PNG")
-        assert photos.accept_upload("p1", png.getvalue())
-        stored = cache.load("p1")
-        assert stored is not None and Image.open(io.BytesIO(stored)).format == "JPEG"
-        assert photos.prepare(PhotoSlot("설치", "p1")) == ""
-
-    def test_이미지가_아니면_보관하지_않는다(self, tmp_path):
-        photos, cache = self._photos(tmp_path)
-        assert not photos.accept_upload("p1", b"not an image")
-        assert cache.load("p1") is None
-
-
-@pytest.mark.parametrize("kind", ["header", "exception", "code"])
-def test_사진_오류에는_안전한_코드만_남는다(kind, monkeypatch, tmp_path, caplog):
-    secret = "marker-header marker-error https://example.invalid/marker-url marker-key marker-body"
-
-    def broken(*args, **kwargs):
-        if kind == "header":
-            return TestFetchErrorCodes._Resp(200, b"bad", "text/html; " + secret)
-        if kind == "code":
-            raise ImageFetchError(secret, secret)
-        raise ValueError(secret)
-
-    if kind == "code":
-        monkeypatch.setattr(images, "fetch_image", broken)
-    else:
-        monkeypatch.setattr(pa.requests, "get", broken)
-    slot = PhotoSlot("marker-heading", "marker-prompt")
-    failures = []
-    assert images.pollinations_image_fn("marker-key", failures=failures)(slot.prompt) is None
-    photos = NaverAiPhotos(images.pollinations_fetch("marker-key"), PhotoCache(tmp_path))
-    code = photos.prepare(slot)
-    assert "marker-" not in caplog.text
-    assert failures[0][1] == "사진 보관본 없음"
-    assert code == ("이미지 아님" if kind == "header" else "사진 요청 오류")
-
-
-def test_다른_행에서_같은_사진을_올린_경우도_생성본으로_덮지_않는다(tmp_path):
-    cache = PhotoCache(tmp_path)
-
-    def fetch(prompt):
-        PhotoCache(tmp_path).store(prompt, b"user")
-        return b"generated"
-
-    assert NaverAiPhotos(fetch, cache).prepare(PhotoSlot("", "same")) == ""
-    assert cache.load("same") == b"user"

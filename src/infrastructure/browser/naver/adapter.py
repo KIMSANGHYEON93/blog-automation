@@ -21,8 +21,10 @@ from typing import Any, Callable, Optional
 from src.domain.entities.post import Post
 from src.domain.ports.browser_port import BrowserPort
 from src.domain.services.photo_markers import PHOTO_LINE
+from src.domain.value_objects.content_card import CardKind, ContentCard
 from src.domain.value_objects.publish_result import PublishResult
 from src.infrastructure.browser.naver import editor, login
+from src.infrastructure.browser.naver.card_plan import MAX_IMAGES, plan_cards
 from src.infrastructure.browser.naver.content import (
     build_naver_html,
     layout_blocks,
@@ -30,11 +32,10 @@ from src.infrastructure.browser.naver.content import (
     parse_log_no,
     split_sections,
 )
-from src.infrastructure.browser.naver.images import ImageFn, image_prompt
 from src.infrastructure.browser.naver.inspect import check_published
 
-# 대표 1장 + 소제목마다 1장, 상한
-MAX_IMAGES = 5
+# 카드 키(ContentCard.key) → 붙일 JPEG. 그리지 못했거나 비우는 자리는 None
+ImageFn = Callable[[str], Optional[bytes]]
 REVISION_PHOTO_WARNING = "수정 사진 점검"
 # 종류, 본문 또는 사용자에게 보여줄 자리 이름, 사진 바이트
 _Section = tuple[str, str, Optional[bytes]]
@@ -53,9 +54,8 @@ class NaverBrowserAdapter(BrowserPort):
                  headless: bool = False, draft_only: bool = True,
                  min_delay: int = 300, max_delay: int = 900,
                  screenshot_dir: str = "logs/naver", image_fn: ImageFn | None = None,
-                 thumbnail_fn: Callable[[str, bytes, str], bytes] | None = None,
                  photo_dir: str = DEFAULT_PHOTO_DIR,
-                 omitted: Callable[[int, str, str], frozenset[str]] | None = None):
+                 omitted: Callable[[int, str, str, str], frozenset[str]] | None = None):
         # headless 기본 False: 네이버는 헤드리스 탐지가 강하다(참고 저장소 공통 권고)
         self._blog_id = blog_id
         self._profile_dir = os.path.abspath(profile_dir)
@@ -66,7 +66,6 @@ class NaverBrowserAdapter(BrowserPort):
         self._screenshot_dir = Path(screenshot_dir)
         self._image_fn = image_fn
         self._omitted = omitted
-        self._thumbnail_fn = thumbnail_fn  # 첫 사진(대표)에 제목을 얹는다
         self._photo_dir = Path(photo_dir)  # 대시보드에서 직접 올린 사진
         self._revising = False
         self.images_uploaded = 0  # 마지막 글에서 업로드가 확인된 사진 수(임시저장 시험 보고용)
@@ -159,7 +158,7 @@ class NaverBrowserAdapter(BrowserPort):
             missing = [label for kind, label, data in sections if kind != "text" and not data]
             if missing:
                 return PublishResult.fail(
-                    f"{REVISION_PHOTO_WARNING} — 기존 글 유지. AI 사진 미리 만들기 또는 "
+                    f"{REVISION_PHOTO_WARNING} — 기존 글 유지. 카드 이미지 준비 또는 "
                     f"사진 올리기 후 다시 시도하세요. 누락: {', '.join(missing)}",
                 )
             editor.open_update_editor(self._sb, self._blog_id, log_no)
@@ -226,7 +225,7 @@ class NaverBrowserAdapter(BrowserPort):
         return warnings
 
     def _ai_image_limit(self, post: Post) -> int:
-        """이 글에 만들 AI 사진 자리 수. 템빨 글 등은 0(photo_policy).
+        """이 글의 카드 자리 상한. 템빨 글 등은 0(photo_policy).
 
         직접 올린 사진은 이 수와 따로 붙는다.
         """
@@ -240,16 +239,13 @@ class NaverBrowserAdapter(BrowserPort):
         self, post: Post, markdown: str, title: str, *, revising: bool = False,
     ) -> Iterator[_Section]:
         limit = self._ai_image_limit(post)
-        omitted = self._omitted(post.row_index, post.keyword, markdown) if (
+        omitted = self._omitted(post.row_index, post.keyword, title, markdown) if (
             limit and self._omitted
         ) else frozenset()
-        first = True
-        heading = ""
         uploaded = 0
-        for kind, value in layout_blocks(markdown, limit):
+        slots = plan_cards(post.keyword, title, markdown, bool(limit))
+        for kind, value in layout_blocks(markdown, [slot.prompt for slot in slots]):
             if kind == "text":
-                if value.startswith("## "):
-                    heading = value[3:]
                 yield kind, value, None
             elif kind == "photo":
                 uploaded += 1
@@ -261,25 +257,21 @@ class NaverBrowserAdapter(BrowserPort):
                     data = None
                 yield kind, f"직접 올린 사진 {uploaded}", data
             elif self._image_fn is not None:
-                cover = first and bool(title) and self._thumbnail_fn is not None
-                label = heading or "대표 사진"
-                first = False
-                prompt = image_prompt(post.keyword, value, cover=cover)
-                if prompt in omitted:
+                if value in omitted:
                     continue
+                card = ContentCard.from_key(value)
                 try:
-                    image = self._image_fn(prompt)
-                    if image == b"":
-                        raise OSError("빈 사진 파일")
-                    if image and cover and self._thumbnail_fn is not None:
-                        image = self._thumbnail_fn(title, image, post.keyword)
+                    image = self._image_fn(value)
                 except OSError:
                     if not revising:
                         raise editor.NaverEditorError(
-                            f"{label} 사진 보관본을 읽지 못해 발행을 중단했습니다.",
+                            f"{card.heading or '대표 사진'} 사진을 읽지 못해 발행을 중단했습니다.",
                         ) from None
                     image = None
-                yield kind, label, image
+                if image is None and card.kind is CardKind.NONE:
+                    logger.info(f"카드 없는 자리: {card.heading} — {card.reason}")
+                    continue
+                yield kind, card.heading or "대표 사진", image
 
     def _paste(self, sections: Iterable[_Section], *, revising: bool = False) -> None:
         self._revising = revising

@@ -7,6 +7,7 @@ from src.infrastructure.browser.naver import adapter as adapter_mod
 from src.infrastructure.browser.naver import editor
 from src.infrastructure.browser.naver import login as login_mod
 from src.infrastructure.browser.naver.adapter import DRAFT_ONLY_MESSAGE, NaverBrowserAdapter
+from src.infrastructure.browser.naver.card_plan import plan_cards
 from src.infrastructure.browser.naver.login import LoginOutcome
 
 PUBLISHED = "https://blog.naver.com/myblog/223456789012"
@@ -266,7 +267,9 @@ def test_수정_화면_주소는_발행_완료로_보지_않는다(monkeypatch):
 
 
 def _sectioned_post(n_headings: int) -> Post:
-    body = "도입 문장.\n\n" + "\n\n".join(f"## 소제목{i}\n\n본문{i}." for i in range(n_headings))
+    body = "도입 문장.\n\n" + "\n\n".join(
+        f"## 소제목{i}\n\n본문{i}.\n\n- 가\n- 나" for i in range(n_headings)
+    )
     return _post(body=body)
 
 
@@ -284,6 +287,14 @@ def test_사진은_도입부_대표와_소제목마다_최대_5장(calls):
     assert kinds.count("image") == 5
     assert "키워드" in prompts[0]
     assert "소제목0" in prompts[1]
+
+
+def test_카드로_만들_내용이_없는_자리는_건너뛰고_발행한다(calls):
+    body = "도입\n\n## 줄글\n\n본문.\n\n## 목록\n\n- 가\n- 나"
+    adapter = NaverBrowserAdapter(
+        "myblog", draft_only=False, image_fn=lambda p: None if '"none"' in p else b"jpg")
+    assert adapter.publish(_post(body)).success
+    assert adapter.images_uploaded == 2
 
 
 def test_사진은_소제목_바로_아래(calls):
@@ -393,22 +404,6 @@ def test_점검이_실패해도_발행은_성공으로(calls, monkeypatch):
     assert result.warnings == ("발행 후 점검을 하지 못함: page timeout",)
 
 
-def test_첫_사진만_제목_썸네일로_바꾼다(calls):
-    seen: list[tuple[str, bytes, str]] = []
-
-    def thumbnail(title, data, keyword):
-        seen.append((title, data, keyword))
-        return b"thumb"
-
-    adapter = NaverBrowserAdapter(
-        "myblog", draft_only=False, image_fn=lambda p: b"jpg", thumbnail_fn=thumbnail,
-    )
-    adapter.publish(_sectioned_post(2))
-    images = [c[1] for c in calls if c[0] == "image"]
-    assert images == [b"thumb", b"jpg", b"jpg"]
-    assert seen == [("제목", b"jpg", "키워드")]
-
-
 def test_업로드_확인이_늦어도_붙인_사진은_한_장으로_센다(calls, monkeypatch):
     # 2026-09-26 실측: 45초 안에 확인 못 한 사진이 늦게 올라가 6장이 됐다
     def unconfirmed(sb, data):
@@ -484,7 +479,7 @@ def test_세션이_브라우저를_다시_열어도_남는지_쿠키로_판정(c
     assert adapter.session_persists() is expected
 
 
-# 템빨 유형(시트 D열 '템빨') — 게임 화면으로 오인될 AI 사진을 만들지 않는다
+# 템빨 유형(시트 D열 '템빨') — 게임 화면으로 오인될 카드 이미지를 만들지 않는다
 # (plans/temppal 10 문서 5장 B)
 def _temppal_post(body: str) -> Post:
     post = _post(body=body)
@@ -537,11 +532,12 @@ def test_다른_유형은_지금처럼_AI_사진을_만든다(calls):
 
 def test_수정_전_보관본이_없는_모든_자리를_알리고_편집기를_열지_않는다(update_calls):
     post = _published()
-    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용\n## 설정\n설명")
+    body = "도입\n## 설치\n- 가\n- 나\n## 설정\n- 다\n- 라"
+    post.content = PostContent(title="제목", body_markdown=body)
     browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: None)
     result = browser.update(post)
     assert not result.success and not update_calls
-    for label in ("대표", "설치", "설정", "AI 사진 미리 만들기"):
+    for label in ("대표", "설치", "설정", "카드 이미지 준비"):
         assert label in result.error
 
 
@@ -554,11 +550,9 @@ def test_수정_중_사진_붙이기_실패하면_저장하지_않는다(update_
 
 
 def test_수정에서_생략한_자리만_보관본_없이_허용한다(update_calls):
-    from src.infrastructure.browser.naver.images import image_prompt
-
     post = _published()
-    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용")
-    skip = image_prompt(post.keyword, "", cover=False)
+    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n- 가\n- 나")
+    skip = plan_cards(post.keyword, "제목", post.content.body_markdown, True)[0].prompt
     browser = NaverBrowserAdapter("blog", draft_only=False,
                                   image_fn=lambda p: None if p == skip else b"jpeg",
                                   omitted=lambda *args: frozenset({skip}))
@@ -575,7 +569,7 @@ def test_직접_올린_사진도_없으면_수정을_막는다(update_calls, tmp
 
 def test_수정_후_공개_사진이_일부만_남아도_경고한다(update_calls, monkeypatch):
     post = _published()
-    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n내용")
+    post.content = PostContent(title="제목", body_markdown="도입\n## 설치\n- 가\n- 나")
     monkeypatch.setattr(editor, "collect_post_stats", lambda *a: {"images": 1})
     browser = NaverBrowserAdapter("blog", draft_only=False, image_fn=lambda p: b"jpeg")
     result = browser.update(post)
@@ -584,36 +578,37 @@ def test_수정_후_공개_사진이_일부만_남아도_경고한다(update_cal
 
 @pytest.mark.parametrize("fault", ["corrupt", "unreadable", "empty", "no_font"])
 @pytest.mark.parametrize("skip", [False, True])
-def test_대표_보관본_오류는_생략한_경우만_발행한다(calls, tmp_path, monkeypatch, fault, skip):
-    from src.infrastructure.browser.naver import images
+def test_대표_사진_오류는_생략한_경우만_발행한다(calls, tmp_path, monkeypatch, fault, skip):
+    from src.domain.value_objects.content_card import ContentCard
+    from src.infrastructure.browser.naver import ai_photos
     from src.infrastructure.browser.naver.photo_cache import PhotoCache
 
-    post = _post("도입" + "".join(f"\n## 제목{i}\n내용" for i in range(4)))
+    post = _post("도입" + "".join(f"\n## 제목{i}\n- 가\n- 나" for i in range(4)))
     cache = PhotoCache(tmp_path)
-    cover = images.image_prompt(post.keyword, "", cover=True)
-    cache.store(cover, b"" if fault == "empty" else b"not-jpeg")
-    for i in range(4):
-        cache.store(images.image_prompt(post.keyword, f"제목{i}", cover=False), b"jpeg")
+    slots = plan_cards(post.keyword, "제목", post.content.body_markdown, True)
+    names = [ContentCard.from_key(slot.prompt).slot_id for slot in slots]
+    for name in names[1:]:
+        cache.store(name, b"jpeg")
+    if fault != "no_font":  # 글꼴이 없으면 올린 사진이 아니라 카드를 그리다 실패한다
+        cache.store(names[0], b"" if fault == "empty" else b"not-jpeg")
     original = cache.load
 
-    def load(prompt):
-        if prompt == cover:
+    def load(name):
+        if name == names[0]:
             assert not skip
             if fault == "unreadable":
                 raise PermissionError
-        return original(prompt)
+        return original(name)
+
+    def no_font(*args, **kwargs):
+        raise OSError
 
     monkeypatch.setattr(cache, "load", load)
-    def font(*args, **kwargs):
-        if fault == "no_font":
-            raise OSError
-        return object()
-
-    monkeypatch.setattr(images.ImageFont, "truetype", font)
+    if fault == "no_font":
+        monkeypatch.setattr(ai_photos, "render_card", no_font)
     adapter = NaverBrowserAdapter(
-        "blog", draft_only=False, image_fn=images.pollinations_image_fn(cache=cache),
-        thumbnail_fn=images.title_thumbnail,
-        omitted=lambda *a: frozenset({cover}) if skip else frozenset(),
+        "blog", draft_only=False, image_fn=ai_photos.NaverAiPhotos(cache).image,
+        omitted=lambda *a: frozenset({slots[0].prompt}) if skip else frozenset(),
     )
     result = adapter.publish(post)
     assert result.success is skip

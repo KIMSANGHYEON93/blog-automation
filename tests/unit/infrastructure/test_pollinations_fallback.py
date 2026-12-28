@@ -106,11 +106,10 @@ def test_비이미지_헤더_원문은_예외에_없다(monkeypatch):
     assert "marker-" not in str(error.value)
 
 
-@pytest.mark.parametrize("status", [200, 402, 503])
-def test_무료_402만_한번_더_대기하고_실패도_간격을_쓴다(monkeypatch, tmp_path, status):
+def test_무료_주소는_실패해도_다음_요청까지_간격을_둔다(monkeypatch, tmp_path):
     now = [100.0]
     calls = []
-    responses = iter([402, 402, status, 200])
+    responses = iter([402, 402, 200])
 
     def get(url, headers, timeout):
         calls.append((bool(headers), now[0]))
@@ -120,11 +119,7 @@ def test_무료_402만_한번_더_대기하고_실패도_간격을_쓴다(monkey
     interval = pa.FreeImageInterval(tmp_path / "last", lambda: now[0],
                                     lambda t: now.__setitem__(0, now[0] + t))
     monkeypatch.setattr(pa, "FREE_INTERVAL", interval)
-    if status == 200:
-        assert pa.fetch_image("a", "key", retry_free=True)[0]
-    else:
-        with pytest.raises(pa.ImageFetchError) as exc:
-            pa.fetch_image("a", "key", retry_free=True)
-        assert exc.value.code == ("요청 간격" if status == 402 else "503")
+    with pytest.raises(pa.ImageFetchError):
+        pa.fetch_image("a", "key")
     pa.PollinationsAdapter().generate(pa.ImagePrompt("b"))
-    assert calls == [(True, 100), (False, 100), (False, 150), (False, 200)]
+    assert calls == [(True, 100), (False, 100), (False, 150)]

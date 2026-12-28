@@ -1,52 +1,26 @@
-"""네이버 글 사진 — 프롬프트를 만들고 Pollinations에서 이미지 파일(바이트)을 받는다.
+"""사람이 올린 네이버 사진 — EXIF를 빼고, 대표 자리면 제목을 얹는다. 카드는 card_renderer가 그린다.
 
 네이버 에디터는 이미지 URL을 버리고 파일 붙여넣기만 받으므로 URL이 아니라 바이트가 필요하다.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import logging
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from src.infrastructure.browser.naver.photo_cache import PhotoCache
-from src.infrastructure.image.pollinations_adapter import (
-    ImageFetchError,
-    fetch_image,
-)
+from src.infrastructure.browser.naver.card_renderer import EXTRA_BOLD, NAVY, SOFT, YELLOW
 
 logger = logging.getLogger(__name__)
-
-ImageFn = Callable[[str], Optional[bytes]]
 
 # 올린 사진 픽셀 상한(폰 사진 약 1,200만 화소의 3배) — 넘으면 디코딩하지 않는다(압축 폭탄)
 MAX_PHOTO_PIXELS = 40_000_000
 # 외부에서 받은 사진은 이 형식 파서로만 연다 — Pillow 취약점 대부분이 TIFF·PSD·EPS·PDF·GIF 등
-# 다른 형식 파서에 있다(pip-audit 2026-10-29). Pollinations는 JPEG를 준다
+# 다른 형식 파서에 있다(pip-audit 2026-10-29)
 UPLOAD_FORMATS = ("JPEG", "PNG")
-# macOS 기본 한글 글꼴(ExtraBold=14번 face). 발행은 이 맥에서만 돌아 저장소에 넣지 않는다
-THUMBNAIL_FONT = "/System/Library/Fonts/AppleSDGothicNeo.ttc"
-THUMBNAIL_FONT_INDEX = 14
-_STYLE = "minimal flat illustration, soft pastel colors, clean composition, no text, no letters"
-_COVER_STYLE = (
-    "vibrant detailed isometric illustration, rich scene filling the full frame, "
-    "subject centered, modern tech mood, no empty space, no text, no letters, "
-    "no signs, no logos"  # 간판에 가짜 글자가 그려졌다(2026-09-28)
-)
-
-
-def image_prompt(keyword: str, heading: str = "", cover: bool = False) -> str:
-    """키워드(+소제목)로 사진 설명을 만든다. 글자가 섞이면 깨진 한글이 나오므로 글자는 금지.
-
-    cover=True(대표 썸네일 배경)는 꽉 찬 장면을 요구한다 — 'minimal' 스타일은 빈 배경이 나온다.
-    """
-    topic = f"{keyword} - {heading}" if heading else keyword
-    style = _COVER_STYLE if cover else _STYLE
-    return f"{style}, blog illustration about: {topic}"
 
 
 def wrap_title(title: str, fits: Callable[[str], bool], max_lines: int = 3) -> list[str] | None:
@@ -72,7 +46,7 @@ def wrap_title(title: str, fits: Callable[[str], bool], max_lines: int = 3) -> l
 
 def title_thumbnail(
     title: str, background: bytes, keyword: str = "", brand: str = "",
-    font_path: str = THUMBNAIL_FONT, font_index: int = THUMBNAIL_FONT_INDEX,
+    font_path: str = str(EXTRA_BOLD),
 ) -> bytes:
     """대표 썸네일: 왼쪽 짙은 판에 키워드 칩과 제목, 오른쪽에 생성 그림을 선명하게.
 
@@ -82,12 +56,12 @@ def title_thumbnail(
     # 글꼴이 없어도 손상된 보관본이 편집기로 넘어가지 않게 먼저 디코딩한다.
     art = Image.open(io.BytesIO(background)).convert("RGBA")
     try:
-        ImageFont.truetype(font_path, 10, index=font_index)
+        ImageFont.truetype(font_path, 10)
     except OSError:
         logger.warning(f"썸네일 글꼴 없음({font_path}) — 제목 없이 사진만 씀")
         return background
     width, height = art.size
-    canvas = Image.new("RGBA", (width, height), (15, 23, 42, 255))  # 짙은 남색 판
+    canvas = Image.new("RGBA", (width, height), NAVY)  # 카드와 같은 남색 판
 
     # 오른쪽 그림: 왼쪽 가장자리를 투명하게 번지게 해 판과 이어 붙인다
     # 생성 그림은 주제가 가운데 있다 — 오른쪽 절반이 아니라 가운데를 잘라 온다
@@ -113,7 +87,7 @@ def title_thumbnail(
         return draw.textlength(text, font=font) <= max_width
 
     while True:
-        font = ImageFont.truetype(font_path, size, index=font_index)
+        font = ImageFont.truetype(font_path, size)
         lines = wrap_title(title, fits, max_lines=4)
         if lines or size <= min_size:
             break
@@ -124,7 +98,7 @@ def title_thumbnail(
         lines[-1] = lines[-1].rstrip() + "…"
 
     line_height = size * 1.28
-    chip_font = ImageFont.truetype(font_path, max(1, int(size * 0.46)), index=6)
+    chip_font = ImageFont.truetype(font_path, max(1, int(size * 0.46)))
     chip_height = chip_font.size * 1.9 if keyword else 0
     block = chip_height + (size * 0.6 if keyword else 0) + line_height * len(lines)
     y = (height - block) / 2
@@ -133,36 +107,21 @@ def title_thumbnail(
         chip_width = draw.textlength(keyword, font=chip_font) + pad * 2
         draw.rounded_rectangle(
             [margin, y, margin + chip_width, y + chip_height],
-            radius=chip_height / 2, fill=(3, 199, 90, 255),  # 네이버 초록
+            radius=chip_height / 2, fill=YELLOW,
         )
         draw.text((margin + pad, y + chip_height / 2), keyword, font=chip_font,
-                  fill=(255, 255, 255, 255), anchor="lm")
+                  fill=NAVY, anchor="lm")
         y += chip_height + size * 0.6
     for line in lines:
         draw.text((margin, y), line, font=font, fill=(255, 255, 255, 255))
         y += line_height
     if brand:
-        small = ImageFont.truetype(font_path, max(1, int(width * 0.02)), index=2)
+        small = ImageFont.truetype(font_path, max(1, int(width * 0.02)))
         draw.text((margin, height - margin * 0.8), brand, font=small,
-                  fill=(148, 163, 184, 255), anchor="ls")
+                  fill=SOFT, anchor="ls")
 
     out = io.BytesIO()
     canvas.convert("RGB").save(out, "JPEG", quality=92)
-    return out.getvalue()
-
-
-def reencode_jpeg(data: bytes) -> bytes | None:
-    """EXIF를 뺀 일반 JPEG로 다시 저장한다. 이미지가 아니면 None.
-
-    Pollinations 원본 일부를 네이버가 '파일 전송 오류'로 거부한다 — 같은 그림을 Pillow로
-    다시 저장하면 통과한다(2026-09-24 실측, 6장 중 2장이 매번 거부).
-    """
-    try:
-        image = Image.open(io.BytesIO(data), formats=UPLOAD_FORMATS).convert("RGB")
-    except Exception:
-        return None
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=90)
     return out.getvalue()
 
 
@@ -198,33 +157,3 @@ def normalize_upload(data: bytes) -> bytes | None:
     out = io.BytesIO()
     upright.save(out, "JPEG", quality=90)
     return out.getvalue()
-
-
-def pollinations_fetch(api_key: str) -> Callable[[str], bytes]:
-    """프롬프트 → 네이버가 받는 JPEG. 실패는 ImageFetchError(오류 코드 포함, #20)."""
-
-    def fetch(prompt: str) -> bytes:
-        seed = int(hashlib.md5(prompt.encode()).hexdigest()[:8], 16) & 0x7FFFFFFF
-        raw, _ = fetch_image(prompt, api_key, seed, retry_free=True)
-        data = reencode_jpeg(raw)
-        if data is None:
-            raise ImageFetchError("이미지 아님", "사진 생성 응답을 이미지로 읽지 못함")
-        return data
-
-    return fetch
-
-
-def pollinations_image_fn(
-    api_key: str = "",
-    cache: PhotoCache | None = None,
-    failures: list[tuple[str, str]] | None = None,
-) -> ImageFn:
-    """발행 중에는 보관본만 사용한다. api_key는 기존 호출과의 호환용이다."""
-
-    def fetch(prompt: str) -> bytes | None:
-        cached = cache.load(prompt) if cache is not None else None
-        if cached is None and failures is not None:
-            failures.append((prompt, "사진 보관본 없음"))
-        return cached
-
-    return fetch

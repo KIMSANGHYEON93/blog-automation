@@ -1,4 +1,4 @@
-"""AI 사진 미리 만들기 기록(#20) — 빠진 자리·해제·발행 차단 사유·알림 문구."""
+"""카드 이미지 준비 기록(#20) — 빠진 자리·해제·발행 차단 사유·알림 문구."""
 from __future__ import annotations
 
 from src.domain.services.photo_check_policy import (
@@ -59,7 +59,7 @@ class TestPhotoBlockers:
     def test_빠진_자리가_남으면_장수와_함께_막는다(self):
         reasons = photo_blockers(SLOTS, _check([GAP]))
         assert len(reasons) == 1
-        assert "AI 사진 1장 빠짐" in reasons[0]
+        assert "카드 이미지 1장 빠짐" in reasons[0]
         assert "사진 없이 진행" in reasons[0]
 
     def test_해제했으면_통과(self):

@@ -1,6 +1,6 @@
-"""PrepareAiPhotosUseCase — 발행 전에 네이버 글의 AI 사진을 미리 만든다(#20, #28 자동 발행).
+"""PrepareAiPhotosUseCase — 발행 전에 네이버 글의 카드 이미지를 미리 만든다(#20, #28 자동 발행).
 
-자리마다 사진을 만들어 발행 때 쓰게 저장하고, 실패한 자리(소제목·프롬프트·오류 코드)를
+자리마다 카드가 그려지는지 확인하고, 실패한 자리(소제목·카드 키·오류 코드)를
 로컬 기록에 남긴 뒤 텔레그램으로 한 번 알린다. 시트에는 쓰지 않는다.
 빠진 자리가 남은 글은 PhotoGate가 자동 발행·수동 발행을 막는다.
 """
@@ -85,17 +85,19 @@ class PrepareAiPhotosUseCase:
         if not slots:
             return ManualPublishResult(
                 ManualPublishOutcome.PREPARED, row_index,
-                "이 글은 AI 사진을 넣지 않습니다(템빨 유형) — 만들 사진이 없습니다",
+                "이 글은 카드 이미지를 넣지 않습니다(템빨 유형) — 만들 사진이 없습니다",
             )
 
         def guard() -> AbstractContextManager[bool]:
             return self._checks.guard(row_index, original)
 
+        empty = [slot for slot in slots if slot.empty_reason]
+        cards = len(slots) - len(empty)
         gaps = []
         for number, slot in enumerate(slots, 1):
             if progress is not None:
                 progress(number, len(slots))
-            code = self._photos.prepare(slot, guard=guard)
+            code = self._photos.prepare(slot)
             if self._checks.get(row_index) != original:
                 return changed
             if code:
@@ -112,24 +114,24 @@ class PrepareAiPhotosUseCase:
         if not gaps and not saved:
             return ManualPublishResult.failed(
                 row_index,
-                f"AI 사진 {len(slots)}장은 만들었지만 점검 기록을 저장하지 못했습니다 — "
-                "잠시 뒤 다시 시도하세요(만든 사진은 보관돼 있어 다시 받지 않습니다)",
+                f"카드 이미지 {cards}장은 확인했지만 점검 기록을 저장하지 못했습니다 — "
+                "잠시 뒤 다시 시도하세요",
             )
         if not gaps:
-            logger.info(f"AI 사진 미리 만들기 완료: row={row_index} {len(slots)}장")
+            logger.info(f"카드 이미지 준비 완료: row={row_index} {cards}장, 비운 자리 {len(empty)}")
             return ManualPublishResult(
                 ManualPublishOutcome.PREPARED, row_index,
-                f"AI 사진 {len(slots)}장을 미리 만들었습니다 — "
-                "글 화면에서 발행 또는 수정 발행을 진행하세요.",
+                f"카드 이미지 {cards}장을 준비했습니다 — "
+                f"글 화면에서 발행 또는 수정 발행을 진행하세요.{_empty_text(empty)}",
             )
         if alert:
             self._alert(post, gaps)
         codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
         return ManualPublishResult.failed(
             row_index,
-            f"AI 사진 {len(slots) - len(gaps)}/{len(slots)}장 준비, "
+            f"카드 이미지 {cards - len(gaps)}/{cards}장 준비, "
             f"{len(gaps)}장 빠짐(오류 {codes})"
-            " — 글 화면에서 '빠진 사진 다시 시도' 후에도 비어 있으면 "
+            " — 글 화면에서 '다시 시도' 후에도 비어 있으면 "
             "사진을 올리거나 '사진 없이 진행'을 누르세요",
         )
 
@@ -142,13 +144,13 @@ class PrepareAiPhotosUseCase:
             if not unchanged:
                 return False
             self._checks.save(row_index, check.resolve(how))
-        logger.info(f"AI 사진 빠짐 해제: row={row_index} ({how})")
+        logger.info(f"카드 이미지 빠짐 해제: row={row_index} ({how})")
         return True
 
     def fill_gap(self, row_index: int, number: int, data: bytes) -> GapFillResult:
         """빈 자리(1부터, 화면의 남은 빈 자리 순서)에 사람이 만든 사진을 넣는다.
 
-        사진은 그 자리 프롬프트로 보관해 발행 때 AI 사진 대신 그 소제목 아래에 붙는다.
+        사진은 그 자리 이름으로 보관해 발행 때 카드 이미지 대신 그 소제목 아래에 붙는다.
         본문은 바꾸지 않는다 — 재검증(검수 승인)이 다시 걸리지 않게.
         """
         previous = self._checks.get(row_index)
@@ -237,8 +239,8 @@ class PrepareAiPhotosUseCase:
                 action = "블로그에서 발행 여부를 확인한 뒤 글이 없을 때만 다시 시도하세요."
             codes = ", ".join(dict.fromkeys(gap.error_code for gap in gaps))
             text = (
-                f"[네이버 사진] {post.row_index}행 '{title}' 발행 중 AI 사진 {len(gaps)}장 빠짐 "
-                f"(오류 {codes}). {action}"
+                f"[네이버 사진] {post.row_index}행 '{title}' 발행 중 "
+                f"카드 이미지 {len(gaps)}장 빠짐 (오류 {codes}). {action}"
             )
         else:
             text = gap_alert(post.row_index, title, gaps)
@@ -255,6 +257,13 @@ class PrepareAiPhotosUseCase:
 
     def _now(self) -> str:
         return self._clock().isoformat(timespec="seconds")
+
+
+def _empty_text(empty: Sequence[PhotoSlot]) -> str:
+    if not empty:
+        return ""
+    places = ", ".join(f"{slot.heading}({slot.empty_reason})" for slot in empty)
+    return f" 카드 없이 비우는 자리: {places}"
 
 
 def _gap(slots: Sequence[PhotoSlot], prompt: str, code: str) -> PhotoGap:

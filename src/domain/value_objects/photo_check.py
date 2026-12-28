@@ -1,6 +1,6 @@
-"""AI 사진 미리 만들기 기록(#20) — 자리·빠진 자리·글 하나의 점검 결과.
+"""카드 이미지 준비 기록(#20) — 자리·빠진 자리·글 하나의 점검 결과.
 
-프롬프트는 대시보드(복사 버튼)에만 쓴다. 발행 본문에는 넣지 않는다.
+prompt는 카드 내용 전체를 담은 키(ContentCard.key, #43)다. 발행 본문에는 넣지 않는다.
 """
 from __future__ import annotations
 
@@ -9,15 +9,16 @@ from dataclasses import dataclass, replace
 
 @dataclass(frozen=True)
 class PhotoSlot:
-    """발행 때 AI 사진이 들어갈 자리 하나. heading이 비면 대표(도입부) 사진."""
+    """발행 때 카드 이미지가 들어갈 자리 하나. heading이 비면 대표(도입부) 사진."""
 
     heading: str
     prompt: str
+    empty_reason: str = ""  # 카드로 만들 내용이 없는 이유. 있으면 비운 채 발행하고 막지 않는다
 
 
 @dataclass(frozen=True)
 class PhotoGap:
-    """만들지 못한 자리. error_code는 '402' 같은 HTTP 상태 또는 '연결 실패' 같은 짧은 말."""
+    """만들지 못한 자리. error_code는 '카드 그리기 오류' 같은 짧은 말."""
 
     heading: str
     prompt: str

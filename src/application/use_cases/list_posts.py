@@ -47,7 +47,7 @@ class PostSummary:
     needs_approval: bool = False  # 검증 뒤 본문이 바뀜 — '검수 승인' 버튼 표시
     verification_note: str = ""  # 검증 LLM 의견 — 65점이면 무엇을 고칠지
     reference_urls: tuple[str, ...] = ()  # 참고자료(시트 O열) — 공식 문서 캡처가 여는 주소
-    content_type: str = ""  # 시트 D열 — 템빨 글은 AI 사진 없이 발행(미리보기도 같게)
+    content_type: str = ""  # 시트 D열 — 템빨 글은 카드 이미지 없이 발행(미리보기도 같게)
 
     @property
     def ai_photos(self) -> bool:

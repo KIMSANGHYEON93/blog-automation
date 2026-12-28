@@ -1,4 +1,4 @@
-"""본문 속 사진 표시 — 직접 올린 사진 [[사진:파일]]과 AI 사진 설명 <!-- 사진: ... -->."""
+"""본문 속 사진 표시 — 직접 올린 사진 [[사진:파일]]과 카드 이미지 설명 <!-- 사진: ... -->."""
 from src.domain.services.photo_markers import (
     insert_photo_marker,
     photo_marker,

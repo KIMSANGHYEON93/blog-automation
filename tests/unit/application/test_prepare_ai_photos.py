@@ -1,4 +1,4 @@
-"""AI 사진 미리 만들기(#20) — 기록·알림·해제, 그리고 자동 발행 승인·발행 차단."""
+"""카드 이미지 준비(#20) — 기록·알림·해제, 그리고 자동 발행 승인·발행 차단."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -35,16 +35,17 @@ class FakePhotos(AiPhotoPort):
     def __init__(self, failing: dict[str, str] | None = None):
         self.failing = dict(failing or {})
         self.prepared: list[str] = []
+        self.empty: set[str] = set()  # 카드로 만들 내용이 없는 소제목
 
-    def plan(self, keyword, markdown, allows_ai_photos):
+    def plan(self, keyword, title, markdown, allows_ai_photos):
         if not allows_ai_photos:
             return []
         headings = [line[3:] for line in markdown.splitlines() if line.startswith("## ")]
         return [PhotoSlot("", f"{keyword} cover")] + [
-            PhotoSlot(h, f"{keyword} - {h}") for h in headings
+            PhotoSlot(h, f"{keyword} - {h}", "줄글" if h in self.empty else "") for h in headings
         ]
 
-    def prepare(self, slot, guard=None):
+    def prepare(self, slot):
         self.prepared.append(slot.prompt)
         return self.failing.get(slot.prompt, "")
 
@@ -158,6 +159,16 @@ class TestPrepare:
         result = w.use_case.execute(2)
         assert result.outcome is ManualPublishOutcome.PREPARED
         assert w.photos.prepared == [] and w.checks.get(2) is None
+
+    def test_카드가_없는_자리는_세지_않고_이유를_알리며_막지_않는다(self):
+        w = World()
+        w.photos.empty = {"요금"}
+        result = w.use_case.execute(2)
+        assert result.outcome is ManualPublishOutcome.PREPARED
+        assert "2장" in result.message and "요금(줄글)" in result.message
+        status = w.gate.status(w.post())
+        assert status.slot_count == 2 and [s.heading for s in status.empty] == ["요금"]
+        assert not w.gate.blockers(w.post()) and not w.notifier.sent
 
     def test_없는_행은_거부(self):
         assert World().use_case.execute(99).outcome is ManualPublishOutcome.REJECTED
@@ -277,7 +288,7 @@ class TestBlocking:
         )
         result = selected.execute(2)
         assert result.outcome is ManualPublishOutcome.REJECTED
-        assert "AI 사진 1장 빠짐" in result.message
+        assert "카드 이미지 1장 빠짐" in result.message
         assert w.post().status == PostStatus.PENDING
 
         w.use_case.resolve(2, "사진 올림")

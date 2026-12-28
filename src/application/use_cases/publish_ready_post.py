@@ -4,7 +4,7 @@
 승인 없이, 발행대기 글 중 발행 불가 사유가 없는 글을 오래된 행(먼저 만든 글)부터 1건 고른다.
 발행은 PublishSelectedPostUseCase에 맡긴다 — 잠금(.pipeline_b.lock), 잠금 안 재조회, 발행 불가
 사유(3,000자·품질 점수·재검증), 하루 한도, 중복 키워드를 수동 발행과 같은 코드로 거친다.
-여기서 더하는 것은 대상 선택, AI 사진 준비, 알림이다.
+여기서 더하는 것은 대상 선택, 카드 이미지 준비, 알림이다.
 
 - 오늘 한도를 다 썼으면 아무것도 하지 않고 끝낸다(사진 준비·경고 소음 없음).
 - 중복 키워드 글은 이번 실행에서 빼고, 블로그에 확실히 있는 글(발행완료·수정 중)과 겹칠 때만
@@ -14,7 +14,7 @@
 - 본문에 [[…]] 자리표시가 남은 글은 막는다(네이버 규칙, strict_placeholders).
 - 막힌 글은 글마다 사유를 로그에 남기고, 발행대기가 있는데 발행 가능 0건이면 사유를 1통으로 알린다.
 
-AI 사진(#20 게이트, #28 결정 A): 고른 글의 사진을 아직 만들지 않았거나, 빠진 자리가 모두 일시
+카드 이미지(#20 게이트, #28 결정 A): 고른 글의 사진을 아직 만들지 않았거나, 빠진 자리가 모두 일시
 오류(시간 초과·연결 실패·5xx·429)이고 시도 상한(MAX_PHOTO_ATTEMPTS) 전이면 만든다. 처음 만드는
 글을 재시도보다 먼저 만든다(고정 5xx 글이 상한을 다 쓰지 않게, 재리뷰 N4).
 다 만들면 발행하고, 빠지면 1통 알린 뒤 다음 글로 넘어간다. 영구 오류(402 등)로 빠진 글은
@@ -189,7 +189,7 @@ class PublishReadyPostUseCase:
             reasons = list(status.blockers)
             if reasons and self._should_prepare(status):
                 if prepares >= MAX_PHOTO_PREPARES_PER_RUN:
-                    logger.info(f"AI 사진 준비 상한({MAX_PHOTO_PREPARES_PER_RUN}건) 도달:"
+                    logger.info(f"카드 이미지 준비 상한({MAX_PHOTO_PREPARES_PER_RUN}건) 도달:"
                                 f" row={post.row_index} 다음 실행으로")
                     self._block(post, reasons, blocked)
                     continue
@@ -211,18 +211,18 @@ class PublishReadyPostUseCase:
         )
 
     def _prepare(self, post: Post, status: PhotoStatus) -> bool:
-        logger.info(f"자동 발행 전 AI 사진 만들기: row={post.row_index}")
+        logger.info(f"자동 발행 전 카드 이미지 만들기: row={post.row_index}")
         try:
             result = self._photo_preparer.execute(  # type: ignore[union-attr]
                 post.row_index, alert=False, expected=status,  # 알림은 아래 1통만(독립 리뷰 #5)
             )
         except Exception:  # 예외 원문에 요청 주소와 프롬프트가 포함될 수 있다.
-            logger.warning("AI 사진 만들기 오류: row=%s", post.row_index)
+            logger.warning("카드 이미지 만들기 오류: row=%s", post.row_index)
             result = ManualPublishResult.failed(post.row_index, "사진 만들기 오류")
         if result.outcome is ManualPublishOutcome.PREPARED:
             return True
         self._send(
-            f"{post.row_index}행 '{post.keyword}' AI 사진 준비 실패: {result.message}"
+            f"{post.row_index}행 '{post.keyword}' 카드 이미지 준비 실패: {result.message}"
             " — 이 글은 건너뛰고 다음 글로 넘어감",
             "WARNING",
         )

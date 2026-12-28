@@ -29,24 +29,22 @@ def plan_cards(keyword: str, title: str, markdown: str, allowed: bool) -> list[P
 
 def _drawable(card: ContentCard) -> ContentCard:
     """글꼴에 없는 글자가 있으면 카드를 만들지 않는다. ❌·🚫처럼 지우면 뜻이 뒤집히는 기호와
-    장식 이모지를 가리지 않는다. 보이지 않는 결합 문자만 뺀다."""
+    장식 이모지를 가리지 않는다. 보이지 않는 결합 문자만, 글꼴에 있든 없든 뺀다."""
     if card.kind is CardKind.NONE:
         return card
-    texts = [card.keyword, card.title, card.heading, card.note]
-    texts += [part for item in card.items for part in (item.name, item.detail)]
-    missing = missing_glyphs("".join(texts))
-    if not missing:
-        return card
-    if not all(is_invisible(ch) for ch in missing):
+    cleaned = replace(
+        card, keyword=_visible(card.keyword), title=_visible(card.title),
+        heading=_visible(card.heading), note=_visible(card.note),
+        items=tuple(CardItem(_visible(i.name), _visible(i.detail), i.number) for i in card.items),
+    )
+    texts = [cleaned.keyword, cleaned.title, cleaned.heading, cleaned.note]
+    texts += [part for item in cleaned.items for part in (item.name, item.detail)]
+    if missing_glyphs("".join(texts)):
         return ContentCard(
             CardKind.NONE, card.keyword, card.heading, reason="글꼴에 없는 글자가 있음",
         )
+    return cleaned
 
-    def clean(text: str) -> str:
-        return " ".join("".join(ch for ch in text if ch not in missing).split())
 
-    return replace(
-        card, keyword=clean(card.keyword), title=clean(card.title), heading=clean(card.heading),
-        note=clean(card.note),
-        items=tuple(CardItem(clean(i.name), clean(i.detail), i.number) for i in card.items),
-    )
+def _visible(text: str) -> str:
+    return " ".join("".join(ch for ch in text if not is_invisible(ch)).split())

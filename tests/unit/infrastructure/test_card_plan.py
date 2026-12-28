@@ -2,6 +2,7 @@
 import pytest
 
 from src.domain.value_objects.content_card import CardKind, ContentCard
+from src.infrastructure.browser.naver import card_plan
 from src.infrastructure.browser.naver.card_plan import plan_cards
 from src.infrastructure.browser.naver.card_renderer import layout_card
 
@@ -25,6 +26,11 @@ def test_제목의_기호도_지우고_그리지_않는다():
 def test_보이지_않는_결합_문자는_빼고_그린다():
     card = planned("- 가\ufe0f나\u200b다\n- 라")[1]
     assert card.kind is CardKind.LIST and card.items[0].name == "가나다"
+
+
+def test_글꼴에_결합_문자가_있어도_같은_카드가_된다(monkeypatch):
+    monkeypatch.setattr(card_plan, "missing_glyphs", lambda text: "")
+    assert planned("- 가\ufe0f나\u200b다\n- 라")[1].items[0].name == "가나다"
 
 
 def test_번호_없는_항목에_권장으로_읽히는_체크를_그리지_않는다():

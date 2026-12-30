@@ -413,7 +413,10 @@
           "id": "nhf35GDbBrsmSN2q",
           "name": "Google Service Account"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -458,7 +461,10 @@
           "id": "nhf35GDbBrsmSN2q",
           "name": "Google Service Account"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {},
@@ -607,7 +613,10 @@
           "id": "nhf35GDbBrsmSN2q",
           "name": "Google Service Account"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {

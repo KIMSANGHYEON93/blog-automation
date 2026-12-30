@@ -23,8 +23,16 @@ for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
   });
 
   for (const state of ['발행대기', '검수필요', '중복스킵']) {
+    test(file + ': ' + state + ' 쓰기는 5초 간격으로 총 3회 시도하고 실패 시 중단한다', () => {
+      const node = wf.nodes.find(n => n.name === 'Sheets Update (' + state + ')');
+      assert.equal(node.retryOnFail, true);
+      assert.equal(node.maxTries, 3);
+      assert.equal(node.waitBetweenTries, 5000);
+      assert.ok(!node.continueOnFail);
+      assert.equal(node.onError ?? 'stopWorkflow', 'stopWorkflow');
+    });
+
     test(file + ': ' + state + ' 처리 시 같은 키워드의 402행을 건드리지 않는다', () => {
-      assert.ok(!wf.nodes.find(n => n.name === 'Sheets Update (' + state + ')').continueOnFail);
       const { matchingColumns, value } = params('Sheets Update (' + state + ')').columns;
       const items = [row(402), row(403, '생성요청')];
       const [result] = run(items);

@@ -40,8 +40,8 @@ class PhotoDesk:
     def resolve_without_photo(self, row_index: int) -> bool:
         return self._prepare.resolve(row_index, RESOLVED_WITHOUT_PHOTO)
 
-    def fill_gap(self, row_index: int, number: int, data: bytes) -> GapFillResult:
-        return self._prepare.fill_gap(row_index, number, data)
+    def fill_gap(self, row_index: int, number: int, data: bytes, gap_id: str) -> GapFillResult:
+        return self._prepare.fill_gap(row_index, number, data, gap_id)
 
 
 def register_photo_routes(
@@ -77,7 +77,9 @@ def register_photo_routes(
         if reader.get(row_index) is None:
             abort(404)
         upload = request.files.get("photo")
-        result = desk.fill_gap(row_index, number, upload.read() if upload else b"")
+        result = desk.fill_gap(
+            row_index, number, upload.read() if upload else b"", request.form.get("gap_id", ""),
+        )
         if not result.ok:
             flash(result.message, "error")
         elif result.remaining:

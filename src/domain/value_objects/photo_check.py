@@ -4,6 +4,8 @@ prompt는 카드 내용 전체를 담은 키(ContentCard.key, #43)다. 발행 �
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, replace
 
 
@@ -42,6 +44,11 @@ class PhotoCheck:
     @property
     def open_gaps(self) -> tuple[PhotoGap, ...]:
         return () if self.resolved else self.gaps
+
+    def gap_id(self, number: int) -> str:
+        """화면의 자리 번호를 당시 계획과 남은 자리 순서에 묶고 카드 키는 숨긴다."""
+        state = (self.plan_fingerprint, self.checked_at, [g.prompt for g in self.open_gaps], number)
+        return hashlib.sha256(json.dumps(state).encode()).hexdigest()
 
     def fill(self, prompt: str) -> PhotoCheck:
         """사람이 그 자리에 사진을 올렸다 — 빠진 자리에서 뺀다. 모두 채우면 발행을 막지 않는다."""

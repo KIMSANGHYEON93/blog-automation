@@ -147,7 +147,7 @@ class PrepareAiPhotosUseCase:
         logger.info(f"카드 이미지 빠짐 해제: row={row_index} ({how})")
         return True
 
-    def fill_gap(self, row_index: int, number: int, data: bytes) -> GapFillResult:
+    def fill_gap(self, row_index: int, number: int, data: bytes, gap_id: str) -> GapFillResult:
         """빈 자리(1부터, 화면의 남은 빈 자리 순서)에 사람이 만든 사진을 넣는다.
 
         사진은 그 자리 이름으로 보관해 발행 때 카드 이미지 대신 그 소제목 아래에 붙는다.
@@ -158,8 +158,10 @@ class PrepareAiPhotosUseCase:
         current = current_check(self._gate.slots(post), previous) \
             if post is not None else None
         gaps = current.open_gaps if current is not None else ()
-        if not 1 <= number <= len(gaps):
+        if current is None or not 1 <= number <= len(gaps):
             return GapFillResult(False, "사진을 넣을 빈 자리가 없습니다 — 화면을 새로 고쳐 주세요")
+        if gap_id != current.gap_id(number):
+            return GapFillResult(False, "사진 자리가 변경됐습니다. 화면을 새로 고쳐 주세요")
         gap = gaps[number - 1]
         with self._checks.guard(row_index, current) as unchanged:
             if not unchanged:
@@ -167,7 +169,7 @@ class PrepareAiPhotosUseCase:
             if not self._photos.accept_upload(gap.prompt, data):
                 return GapFillResult(False, "사진 파일(JPEG·PNG)만 올릴 수 있습니다",
                                      len(gaps))
-            filled = current.fill(gap.prompt)  # type: ignore[union-attr]
+            filled = current.fill(gap.prompt)
             if not self._save(row_index, filled):
                 return GapFillResult(False, "사진은 저장했지만 점검 기록을 저장하지 못했습니다 — "
                                      "다시 올려 주세요", len(gaps))

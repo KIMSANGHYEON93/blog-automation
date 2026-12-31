@@ -59,6 +59,7 @@
       <strong>{{ gap.heading or "대표 사진(도입부)" }}</strong> <span class="sub">· {{ gap.error_code }}</span>
       <form method="post" action="{{ url_for('fill_photo_gap', row_index=post.row_index, number=loop.index) }}" enctype="multipart/form-data" class="restore">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="gap_id" value="{{ ps.check.gap_id(loop.index) }}">
         <input type="file" name="photo" accept="image/jpeg,image/png" required aria-label="{{ gap.heading or '대표 사진' }} 자리에 올릴 사진">
         <button type="submit">이 자리에 사진 올리기</button>
       </form>

@@ -343,34 +343,34 @@ class TestFillGap:
 
     def test_올린_사진을_그_자리_프롬프트로_보관하고_자리를_채운다(self):
         w = self._world()
-        result = w.use_case.fill_gap(2, 2, b"jpeg")
+        result = w.use_case.fill_gap(2, 2, b"jpeg", w.checks.get(2).gap_id(2))
         assert result.ok and result.remaining == 1
         assert w.photos.uploaded == {"AI 보안 - 설치": b"jpeg"}
         assert [g.prompt for g in w.checks.get(2).open_gaps] == ["AI 보안 cover"]
 
     def test_모두_채우면_발행_차단이_풀린다(self):
         w = self._world()
-        w.use_case.fill_gap(2, 1, b"a")
-        result = w.use_case.fill_gap(2, 1, b"b")  # 번호는 남은 빈 자리 기준
+        w.use_case.fill_gap(2, 1, b"a", w.checks.get(2).gap_id(1))
+        result = w.use_case.fill_gap(2, 1, b"b", w.checks.get(2).gap_id(1))
         assert result.ok and result.remaining == 0
         assert w.gate.blockers(w.post()) == []
 
     def test_본문은_바꾸지_않는다(self):
         w = self._world()
         before = w.post().content.body_markdown
-        w.use_case.fill_gap(2, 1, b"a")
+        w.use_case.fill_gap(2, 1, b"a", w.checks.get(2).gap_id(1))
         assert w.post().content.body_markdown == before
 
     def test_이미지가_아니면_기록을_바꾸지_않는다(self):
         w = self._world()
-        result = w.use_case.fill_gap(2, 1, b"bad")
+        result = w.use_case.fill_gap(2, 1, b"bad", w.checks.get(2).gap_id(1))
         assert not result.ok and "사진 파일" in result.message
         assert len(w.checks.get(2).open_gaps) == 2
 
     def test_없는_자리_번호는_거부한다(self):
         w = self._world()
-        assert not w.use_case.fill_gap(2, 3, b"a").ok
-        assert not w.use_case.fill_gap(2, 0, b"a").ok
+        assert not w.use_case.fill_gap(2, 3, b"a", w.checks.get(2).gap_id(3)).ok
+        assert not w.use_case.fill_gap(2, 0, b"a", w.checks.get(2).gap_id(0)).ok
 
     def test_빈_자리가_없으면_거부한다(self):
         w = World()
@@ -378,7 +378,7 @@ class TestFillGap:
         w.use_case = PrepareAiPhotosUseCase(
             w.repo, PhotoGate(w.photos, w.checks), w.photos, w.checks, w.notifier,
         )
-        assert not w.use_case.fill_gap(2, 1, b"a").ok
+        assert not w.use_case.fill_gap(2, 1, b"a", "stale").ok
 
 
 def test_자리_시작_전에_진행_상황을_알린다():

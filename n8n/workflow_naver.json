@@ -448,10 +448,21 @@
           "value": {
             "row_number": "={{ $('Sheets Read (Status=대기)').item.json.row_number }}",
             "상태": "검수필요",
-            "에러메시지": "={{ $('Parse Verification Result').item.json.verification.reason || '검증 실패' }}",
+            "제목": "={{ $('Parse JSON Response').item.json.title }}",
+            "메타설명": "={{ $('Parse JSON Response').item.json.meta_description }}",
+            "FAQ스키마": "={{ JSON.stringify($('Parse JSON Response').item.json.faq_schema) }}",
+            "참고자료": "={{ JSON.stringify($('URL Validation').item.json.references) }}",
+            "본문마크다운": "={{ $('URL Validation').item.json.content.substring(0, 49000) }}",
+            "URL검증": "={{ $('URL Validation').item.json.url_validation.summary }}",
+            "프롬프트유형": "={{ $('Route Prompt (A/B/C)').item.json.prompt_type || 'A' }}",
             "Haiku검증": "={{ JSON.stringify($('Parse Verification Result').item.json.verification) }}",
+            "내부링크키워드": "={{ JSON.stringify($('Parse JSON Response').item.json.internal_link_keywords) }}",
+            "태그": "={{ ($('Parse JSON Response').item.json.tags || []).join(', ') }}",
             "생성일시": "={{ new Date().toISOString().slice(0,19).replace('T',' ') }}",
-            "비고": "={{ typeof $('Apply Research').item.json.research_note === 'string' ? $('Apply Research').item.json.research_note : ($('Sheets Read (Status=대기)').item.json['비고'] || '') }}"
+            "URL슬러그": "={{ $('Parse JSON Response').item.json.url_slug || '' }}",
+            "비고": "={{ typeof $('Apply Research').item.json.research_note === 'string' ? $('Apply Research').item.json.research_note : ($('Sheets Read (Status=대기)').item.json['비고'] || '') }}",
+            "에러메시지": "={{ $('Parse Verification Result').item.json.verification.reason || '검증 실패' }}",
+            "카테고리": "={{ $('Parse JSON Response').item.json.category || 'TechNova' }}"
           },
           "matchingColumns": [
             "row_number"

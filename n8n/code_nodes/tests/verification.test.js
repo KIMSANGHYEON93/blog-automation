@@ -139,3 +139,53 @@ for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
     assert.equal(evaluate({}), false);
   });
 }
+
+for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
+  const wf = require('../../' + file);
+  const params = name => wf.nodes.find(n => n.name === name).parameters;
+  const review = params('Sheets Update (검수필요)').columns.value;
+
+  test(file + ': 검수필요도 발행대기와 같은 초안 열과 식을 쓴다', () => {
+    const pending = params('Sheets Update (발행대기)').columns.value;
+    assert.deepEqual(review, {
+      ...pending,
+      상태: '검수필요',
+      에러메시지: "={{ $('Parse Verification Result').item.json.verification.reason || '검증 실패' }}",
+    });
+  });
+
+  test(file + ': 깨진 검증 응답도 이전 초안 대신 현재 초안과 실패 사유를 저장한다', () => {
+    const data = {
+      'Sheets Read (Status=대기)': { row_number: 403 },
+      'Parse JSON Response': {
+        title: '새 제목', meta_description: '새 설명', tags: ['새 태그'],
+        faq_schema: [], internal_link_keywords: [], url_slug: 'new', category: 'IT',
+      },
+      'URL Validation': { content: '새 본문', references: ['https://example.org'], url_validation: { summary: 'OK' } },
+      'Inject Images': { thumbnail_url: 'thumbnail' },
+      'Route Prompt (A/B/C)': { prompt_type: 'B' },
+      'Apply Research': { research_note: '조사' },
+      'Validate Structure': { structure_validation: { passed: true } },
+      'Parse SERP Data': { search_ok: true },
+    };
+    const $ = name => ({ item: { json: data[name] } });
+    const parse = new Function('$input', '$', params('Parse Verification Result').jsCode);
+    data['Parse Verification Result'] = parse({ item: { json: { text: '{broken' } } }, $).json;
+    const row = { 제목: '이전 제목', 본문마크다운: '이전 본문' };
+    for (const [key, expr] of Object.entries(review)) {
+      row[key] = expr.startsWith('={{') ? new Function('$', 'return ' + expr.slice(3, -2))($) : expr;
+    }
+    assert.equal(row.row_number, 403);
+    assert.equal(row.상태, '검수필요');
+    assert.equal(row.제목, '새 제목');
+    assert.equal(row.본문마크다운, '새 본문');
+    assert.equal(row.메타설명, '새 설명');
+    assert.equal(row.태그, '새 태그');
+    assert.deepEqual(JSON.parse(row.참고자료), ['https://example.org']);
+    assert.equal(JSON.parse(row.Haiku검증).passed, false);
+    assert.ok(row.에러메시지);
+    assert.equal(row.에러메시지, JSON.parse(row.Haiku검증).reason);
+    if (file === 'workflow_naver.json') assert.equal(row.카테고리, 'IT');
+    else assert.equal(row.썸네일URL, 'thumbnail');
+  });
+}

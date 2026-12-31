@@ -71,7 +71,7 @@ class ManualPublishResult:
 def publish_blockers(post: Post, strict_placeholders: bool = False) -> list[str]:
     """발행을 막는 사유 목록 (비어 있으면 발행 가능). 자동 발행과 같은 Post.publish_blockers.
 
-    strict_placeholders: 네이버만 — 사진 표시가 아닌 [[…]] 자리표시가 남으면 막는다(#28).
+    strict_placeholders: 네이버만 — 남은 [[…]] 자리표시(#28)와 자동 검증 실패(#42)를 막는다.
     """
     return post.publish_blockers(strict_placeholders)
 

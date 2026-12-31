@@ -1469,3 +1469,10 @@ def test_네이버_상세에_검증_실패_사유와_승인_버튼을_표시한�
     detail = h.client.get("/posts/2").get_data(as_text=True)
     assert "자동 검증 실패: 키워드 반복 과다" in detail
     assert ">검수 승인</button>" in detail
+
+    response = h.client.post("/posts/2/approve", data={"csrf_token": h.csrf("/posts/2")})
+
+    assert response.status_code == 302
+    approved_detail = h.client.get("/posts/2").get_data(as_text=True)
+    assert "자동 검증 실패: 키워드 반복 과다" not in approved_detail
+    assert ">검수 승인</button>" not in approved_detail

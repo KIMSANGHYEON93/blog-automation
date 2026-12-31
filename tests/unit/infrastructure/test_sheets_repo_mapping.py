@@ -1,8 +1,11 @@
 """GoogleSheetsPostRepository 행 ↔ Post 매핑 — 재시도·수정 이력·검증 지문 열 (gspread 없이)."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
+
+import pytest
 
 from src.domain.entities.post import Post
 from src.domain.value_objects.post_status import PostStatus
@@ -92,7 +95,6 @@ def test_검증_지문과_승인_지문을_저장하고_읽는다():
 
 
 def test_검증_의견과_틀렸다고_본_문장을_읽는다():
-    import json
     verified = json.dumps({
         "quality_score": 65, "llm_reason": "크레딧 수치가 근거와 다름",
         "inaccurate_claims": ["초당 12크레딧이 듭니다", "Gen-9 모델"],
@@ -153,3 +155,40 @@ def test_키워드_등록은_빈_뒤쪽_열을_보내지_않는다():
 
     assert len(AppendSheet.appended) == COL["created_at"]
     assert AppendSheet.appended[COL["keyword"] - 1] == "OAuth 개념"
+
+
+@pytest.mark.parametrize(("raw", "expected_score"), [
+    ("", 0),
+    ("{broken", 0),
+    ("[]", 0),
+    ('{"quality_score":"invalid"}', 0),
+    ('{"quality_score":90}', 90),
+    ('{"quality_score":90,"passed":true}', 90),
+    ('{"quality_score":90,"passed":"false"}', 90),
+    ('{"quality_score":90,"passed":0}', 90),
+])
+def test_검증_실패가_명시되지_않은_행은_기존_점수_기준을_따른다(raw, expected_score):
+    row = _row(status="발행대기", content="x" * 3500, verified=raw)
+    post = _repo(FakeSheet())._row_to_post(row, 5)
+
+    assert post.quality_score == expected_score
+    assert post.publish_blockers(strict_placeholders=True) == post.publish_blockers()
+    assert bool(post.publish_blockers()) == (expected_score < 70)
+
+
+@pytest.mark.parametrize("score", [90, "invalid"])
+def test_네이버_검증_실패_사유는_LLM_의견과_별도로_읽는다(score):
+    verified = json.dumps({
+        "quality_score": score,
+        "passed": False,
+        "reason": "구조 검사 실패: 키워드 반복 과다",
+        "llm_reason": "사실 관계는 정확함",
+    })
+    row = _row(status="발행대기", content="x" * 3500, verified=verified)
+    post = _repo(FakeSheet())._row_to_post(row, 5)
+
+    assert "자동 검증 실패: 구조 검사 실패: 키워드 반복 과다" in post.publish_blockers(
+        strict_placeholders=True,
+    )
+    # 티스토리는 같은 검증 셀이라도 기존 점수 규칙을 사용한다.
+    assert bool(post.publish_blockers()) == (score == "invalid")

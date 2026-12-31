@@ -110,3 +110,32 @@ test('티스토리: 검증 메시지에 작성 기준일과 공식 문서가 들
   assert.match(msg, /## 근거 자료[\s\S]*공식/);
   assert.match(req.SYSTEM_PROMPT, /inaccurate_claims/);
 });
+
+for (const file of ['workflow_complete.json', 'workflow_naver.json']) {
+  test(file + ': IF v2는 불리언 true만 발행대기로 보내고 나머지는 검수필요로 보낸다', () => {
+    const workflow = require('../../' + file);
+    const node = workflow.nodes.find(n => n.name === 'Verification Passed?');
+    assert.equal(node.type, 'n8n-nodes-base.if');
+    assert.equal(node.typeVersion, 2);
+    const filter = node.parameters.conditions;
+    assert.ok(!('boolean' in filter));
+    assert.equal(filter.combinator, 'and');
+    assert.equal(filter.conditions.length, 1);
+    const [rule] = filter.conditions;
+    assert.deepEqual(rule.operator, { type: 'boolean', operation: 'equals' });
+    assert.equal(rule.rightValue, true);
+    const evaluate = new Function('$json', 'return ' + rule.leftValue.slice(3, -2));
+    const outputs = workflow.connections[node.name].main;
+    for (const passed of [true, false, undefined, null, 'true', 'false', 1, 0]) {
+      const verification = passed === undefined ? {} : { passed };
+      const left = evaluate({ verification });
+      assert.equal(typeof left, 'boolean');
+      const branch = left === rule.rightValue ? 0 : 1;
+      const status = passed === true ? '발행대기' : '검수필요';
+      const target = 'Sheets Update (' + status + ')';
+      assert.deepEqual(outputs[branch].map(link => link.node), [target]);
+      assert.equal(workflow.nodes.find(n => n.name === target).parameters.columns.value.상태, status);
+    }
+    assert.equal(evaluate({}), false);
+  });
+}

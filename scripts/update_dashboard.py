@@ -33,6 +33,13 @@ from googleapiclient.discovery import build as gapi_build
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.domain.services.secret_masking import mask_secrets  # noqa: E402
+from src.infrastructure.notification.configured import (  # noqa: E402
+    build_notification as _build_notification,
+)
+from src.infrastructure.notification.configured import (  # noqa: E402
+    send_error,
+    sheet_job_error_summary,
+)
 
 load_dotenv()
 
@@ -1769,8 +1776,21 @@ def main() -> None:
 
     if not os.path.exists(args.creds):
         print(f"인증 파일 없음: {args.creds}")
+        if not args.dry_run:
+            send_error(_build_notification, "성과 대시보드 갱신 실패: 인증 파일 없음")
         sys.exit(1)
 
+    try:
+        _update(args)
+    except Exception as error:
+        if not args.dry_run:
+            send_error(
+                _build_notification, f"성과 대시보드 갱신 실패: {sheet_job_error_summary(error)}",
+            )
+        raise
+
+
+def _update(args: argparse.Namespace) -> None:
     print(f"스프레드시트: {args.sheet}")
     print(f"모드: {'DRY-RUN (변경 없음)' if args.dry_run else '실행'}")
 

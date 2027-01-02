@@ -5,7 +5,6 @@ Composition Root — 유일하게 모든 구체 클래스를 아는 진입점.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import logging
 import os
 import sys
@@ -18,9 +17,13 @@ from dotenv import load_dotenv
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.check_cwv import CheckCwvUseCase
 from src.application.use_cases.check_indexing import CheckIndexingUseCase
-from src.application.use_cases.discover_keywords import DiscoverKeywordsUseCase
+from src.application.use_cases.discover_keywords import (
+    DiscoverKeywordsUseCase,
+    KeywordDiscoveryResult,
+)
 from src.application.use_cases.generate_keywords_from_terms import (
     GenerateKeywordsFromTermsUseCase,
+    TermKeywordResult,
 )
 from src.application.use_cases.generate_sitemap import GenerateSitemapUseCase
 from src.application.use_cases.get_status import GetStatusUseCase
@@ -41,6 +44,10 @@ from src.infrastructure.browser.selenium_adapter import SeleniumBrowserAdapter
 from src.infrastructure.browser.tistory_editor import set_site_profile
 from src.infrastructure.config import Config
 from src.infrastructure.logging_setup import setup_logging
+from src.infrastructure.notification.configured import (
+    build_notification as _build_notification,
+)
+from src.infrastructure.notification.configured import send_error, sheet_job_error_summary
 from src.infrastructure.persistence.google_sheets_repo import GoogleSheetsPostRepository
 from src.infrastructure.persistence.json_site_profile import JsonSiteProfileAdapter
 from src.infrastructure.persistence.sheets_brain_term_adapter import (
@@ -159,27 +166,6 @@ def _parse_args() -> argparse.Namespace:
         help="--set-thumbnails 시 최대 처리 건수 (기본: 5)",
     )
     return parser.parse_args()
-
-
-def _build_notification():
-    """알림 어댑터 조립. 환경변수 미설정 시 NullAdapter."""
-    slack_url = os.getenv("SLACK_WEBHOOK_URL", "")
-    telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    telegram_chat = os.getenv("TELEGRAM_CHAT_ID", "")
-
-    if slack_url:
-        from src.infrastructure.notification.slack_adapter import SlackNotificationAdapter
-        return SlackNotificationAdapter(webhook_url=slack_url)
-    if telegram_token and telegram_chat:
-        from src.infrastructure.notification.telegram_adapter import (
-            TelegramNotificationAdapter,
-        )
-        return TelegramNotificationAdapter(
-            bot_token=telegram_token, chat_id=telegram_chat,
-        )
-
-    from src.infrastructure.notification.null_adapter import NullNotificationAdapter
-    return NullNotificationAdapter()
 
 
 def _publish_pages(config: Config) -> None:
@@ -370,7 +356,7 @@ def _status(config: Config) -> None:
 def _discover_keywords(
     config: Config, auto_register: bool = False, limit: int = 10,
     days: int | None = None,
-) -> int:
+) -> KeywordDiscoveryResult:
     """GSC 검색 데이터에서 키워드 발굴."""
     config.validate()
 
@@ -403,9 +389,9 @@ def _discover_keywords(
             )
         if result.registered:
             logger.info(f"시트 자동 등록 완료: {result.registered}건 (대기 상태)")
-        return result.registered
-    logger.error(f"키워드 발굴 실패: {result.error}")
-    return 0
+    else:
+        logger.error(f"키워드 발굴 실패: {result.error}")
+    return result
 
 
 def _recover_failed(config: Config, *, force_unknown: bool = False) -> None:
@@ -437,7 +423,7 @@ def _recover_failed(config: Config, *, force_unknown: bool = False) -> None:
 
 def _generate_term_keywords(
     config: Config, auto_register: bool = False, limit: int = 10,
-) -> None:
+) -> TermKeywordResult:
     """볼트 용어에서 키워드 생성.
 
     GSC 발굴은 '이미 노출된 쿼리'만 주므로 트래픽 없는 주제가 영원히 빠진다.
@@ -461,7 +447,7 @@ def _generate_term_keywords(
 
     if not result.success:
         logger.error(f"용어 키워드 생성 실패: {result.error}")
-        return
+        return result
 
     logger.info(
         f"용어 키워드: 용어 {result.total_terms}건 → 후보 {result.generated}건 "
@@ -471,6 +457,7 @@ def _generate_term_keywords(
         print(f"  {i}. {s.keyword}")
     if auto_register:
         logger.info(f"시트 자동 등록 완료: {result.registered}건 (대기 상태)")
+    return result
 
 
 def _sync_categories(config: Config, *, auto_update: bool = False) -> None:
@@ -637,10 +624,12 @@ def main() -> None:
         raise
     except Exception as e:
         logger.exception(f"Pipeline B 크래시: {e}")
-        with contextlib.suppress(Exception):
-            _build_notification().send(
+        if "--discover-keywords" in sys.argv[1:] and "--auto-register" in sys.argv[1:]:
+            send_error(_build_notification, f"키워드 등록 실패: {sheet_job_error_summary(e)}")
+        else:
+            send_error(
+                _build_notification,
                 f"Pipeline B 크래시: {type(e).__name__}: {e}{retry_hint(sys.argv[1:])}",
-                level="ERROR",
             )
         raise
 
@@ -684,16 +673,26 @@ def _main_inner() -> None:
         return
 
     if args.discover_keywords:
-        registered = _discover_keywords(
+        result = _discover_keywords(
             config, auto_register=args.auto_register, limit=args.discover_limit,
             days=args.discover_days,
         )
         # GSC 쿼리가 바닥나면(2026-09-27~ 매일 0건) 새 글이 끊긴다 — 볼트 용어로 같은 한도만큼 보충
-        if args.auto_register and registered == 0:
-            logger.info("GSC 발굴 0건 — AI-Brain 용어 키워드로 보충")
-            _generate_term_keywords(
-                config, auto_register=True, limit=args.discover_limit,
-            )
+        if args.auto_register:
+            write_failures = len(result.suggestions) - result.registered
+            summaries = [] if result.success else ["GSC 조회 실패"]
+            if result.registered == 0:
+                logger.info("GSC 발굴 0건 — AI-Brain 용어 키워드로 보충")
+                fallback = _generate_term_keywords(
+                    config, auto_register=True, limit=args.discover_limit,
+                )
+                write_failures += len(fallback.suggestions) - fallback.registered
+                if not fallback.success:
+                    summaries.append("보충 용어 조회 실패")
+            if write_failures:
+                summaries.append(f"시트 쓰기 실패 {write_failures}건")
+            if summaries:
+                send_error(_build_notification, "키워드 등록 실패: " + ", ".join(summaries))
         return
 
     if args.generate_term_keywords:

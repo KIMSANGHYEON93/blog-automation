@@ -190,5 +190,4 @@ def test_네이버_검증_실패_사유는_LLM_의견과_별도로_읽는다(sco
     assert "자동 검증 실패: 구조 검사 실패: 키워드 반복 과다" in post.publish_blockers(
         strict_placeholders=True,
     )
-    # 티스토리는 같은 검증 셀이라도 기존 점수 규칙을 사용한다.
-    assert bool(post.publish_blockers()) == (score == "invalid")
+    assert post.publish_blockers() == post.publish_blockers(strict_placeholders=True)

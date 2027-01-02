@@ -226,16 +226,13 @@ def test_네이버는_남은_자리표시를_막고_티스토리_기본값은_�
 
 
 @pytest.mark.parametrize("naver", [True, False])
-def test_검증_실패_글의_수동_발행은_네이버에서만_막힌다(naver):
-    post = _post(verification_failure="키워드 반복 과다")
+def test_검증_실패_글의_수동_발행은_두_블로그에서_막힌다(naver):
+    post = _post(verification_failure="검증 항목 미통과")
     repo = InMemoryPostRepository([post])
     browser = MockBrowserAdapter()
 
     result = _use_case(repo, browser, strict_placeholders=naver).execute(row_index=2)
 
-    if naver:
-        assert result.outcome is ManualPublishOutcome.REJECTED
-        assert "자동 검증 실패: 키워드 반복 과다" in result.message
-        assert not browser.published_posts
-    else:
-        assert result.outcome is ManualPublishOutcome.PUBLISHED
+    assert result.outcome == ManualPublishOutcome.REJECTED
+    assert "자동 검증 실패: 검증 항목 미통과" in result.message
+    assert not browser.published_posts

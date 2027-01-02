@@ -72,3 +72,13 @@ class TestVerificationStale:
         post.status = PostStatus.REVISION_PENDING
         post.content = replace(post.content, body_markdown=BODY + "\n바꿈")
         assert post.is_revisable() is False
+
+
+    def test_자동_검증_실패는_이미_발행된_티스토리_글의_수정_발행을_막지_않는다(self):
+        post = _pending(verification_failure="검증 항목 미통과", entry_id="1")
+        post.status = PostStatus.PUBLISHED
+        assert post.publish_blockers() == ["발행대기 상태가 아님 (현재: 발행완료)"]
+
+        post.mark_revision_pending()
+
+        assert post.revision_blockers() == []

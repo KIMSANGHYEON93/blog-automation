@@ -145,12 +145,13 @@ def _drop_image_injection(wf: dict) -> None:
     wf["nodes"] = [n for n in wf["nodes"] if n["name"] != "Inject Images"]
     wf["connections"].pop("Inject Images", None)
     wf["connections"]["Parse JSON Response"] = {"main": [[_link("Validate Structure")]]}
-    target = _node(wf, "Sheets Update (발행대기)")["parameters"]["columns"]["value"]
-    target.pop("썸네일URL", None)
-    # 네이버 블로그 카테고리는 LLM이 프롬프트 목록에서 고른다. 발행 때 이 값으로 선택한다
-    target["카테고리"] = (
-        "={{ $('Parse JSON Response').item.json.category || '" + DEFAULT_CATEGORY + "' }}"
-    )
+    for status in ("발행대기", "검수필요"):
+        target = _node(wf, f"Sheets Update ({status})")["parameters"]["columns"]["value"]
+        target.pop("썸네일URL", None)
+        # 네이버 블로그 카테고리는 LLM이 프롬프트 목록에서 고른다. 발행 때 이 값으로 선택한다
+        target["카테고리"] = (
+            "={{ $('Parse JSON Response').item.json.category || '" + DEFAULT_CATEGORY + "' }}"
+        )
 
 
 def _add_naver_published_read(wf: dict) -> None:

@@ -1460,10 +1460,11 @@ def test_진행_중_재개_버튼_숨김과_오래된_화면_재개_거부(tmp_p
         assert pause.reason() == "새 실패"
 
 
-def test_네이버_상세에_검증_실패_사유와_승인_버튼을_표시한다():
+@pytest.mark.parametrize("naver", [True, False])
+def test_글_상세에_검증_실패_사유와_승인_버튼을_표시한다(naver):
     post = _post(2, "OAuth")
     post.verification_failure = "키워드 반복 과다"
-    h = Harness(repo=InMemoryPostRepository([post]), strict_placeholders=True)
+    h = Harness(repo=InMemoryPostRepository([post]), strict_placeholders=naver)
     h.login()
 
     detail = h.client.get("/posts/2").get_data(as_text=True)

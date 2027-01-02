@@ -168,14 +168,17 @@ class Post:
         """새 글 발행을 막는 사유(비면 발행 가능). 자동·수동 발행과 대시보드 표시가 같이 쓴다.
 
         길이는 블로그에 보이는 글자만 센다(사진 표시·예전 '직접 해 보니' 표시 줄 제외, #28).
-        strict_placeholders가 켜진 네이버 새 글은 자동 검증에 실패해도 막는다.
+        두 블로그 모두 발행대기 글의 명시적인 자동 검증 실패를 막는다.
         """
         reasons: list[str] = []
         if self.status != PostStatus.PENDING:
             reasons.append(f"발행대기 상태가 아님 (현재: {self.status.value})")
         reasons += self._content_blockers(strict_placeholders)
-        if strict_placeholders and (failure := self.naver_verification_blocker()):
-            reasons.append(failure)
+        # 네이버 상세에서는 발행대기가 아닌 글에도 기존처럼 검증 실패 사유를 표시한다.
+        if self.status == PostStatus.PENDING or strict_placeholders:
+            failure = self.verification_failure_blocker()
+            if failure:
+                reasons.append(failure)
         visible = strip_experience_placeholder(strip_photo_markers(self._body()))
         if visible.strip() and len(visible) < MIN_CONTENT_LENGTH:
             reasons.append(f"본문 {len(visible)}자 < 최소 {MIN_CONTENT_LENGTH}자")
@@ -255,7 +258,7 @@ class Post:
         """관리자 수동 승인 — 지금 본문에만 유효하다. 점수는 바꾸지 않는다."""
         self.approved_body_hash = body_fingerprint(self._body())
 
-    def naver_verification_blocker(self) -> str:
+    def verification_failure_blocker(self) -> str:
         """자동 검증 실패는 같은 본문에 대한 관리자 승인으로 해제한다."""
         if self.verification_failure and self.approved_body_hash != body_fingerprint(self._body()):
             return f"자동 검증 실패: {self.verification_failure}"

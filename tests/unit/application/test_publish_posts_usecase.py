@@ -1,6 +1,8 @@
 """Unit tests for PublishPostsUseCase — TDD RED phase."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from src.application.services.internal_link_enricher import InternalLinkEnricher
@@ -489,3 +491,31 @@ class TestHubSpokeLinks:
         ldap_pos = body.find("LDAP 인증")
         docker_pos = body.find("Docker 설치")
         assert ldap_pos < docker_pos
+
+
+@pytest.mark.parametrize(("approved", "edited", "published"), [
+    (False, False, False),
+    (True, False, True),
+    (True, True, False),
+])
+def test_티스토리_자동_발행은_검증_실패와_현재_본문_승인을_확인한다(
+    approved, edited, published, caplog,
+):
+    post = make_publishable_post()
+    post.verification_failure = "검증 미통과: factual_accuracy"
+    if approved:
+        post.approve_current_body()
+    if edited:
+        post.content = replace(post.content, body_markdown=post.content.body_markdown + "수정")
+    browser = MockBrowserAdapter()
+    use_case = make_use_case(InMemoryPostRepository([post]), browser)
+
+    with caplog.at_level("INFO"):
+        stats = use_case.execute()
+
+    assert stats.published == int(published)
+    assert stats.skipped == int(not published)
+    assert bool(browser.published_posts) == published
+    if not published:
+        assert "발행 불가 건너뜀: row=1 — 자동 검증 실패: 검증 미통과" in caplog.text
+        assert post.status == PostStatus.PENDING

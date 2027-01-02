@@ -44,7 +44,7 @@ class PostSummary:
     blockers: tuple[str, ...]
     body_markdown: str = ""
     tags: str = ""
-    needs_approval: bool = False  # 검증 뒤 본문이 바뀜 — '검수 승인' 버튼 표시
+    needs_approval: bool = False  # 직접 본문을 확인할 글에 '검수 승인' 표시
     verification_note: str = ""  # 검증 LLM 의견 — 65점이면 무엇을 고칠지
     reference_urls: tuple[str, ...] = ()  # 참고자료(시트 O열) — 공식 문서 캡처가 여는 주소
     content_type: str = ""  # 시트 D열 — 템빨 글은 카드 이미지 없이 발행(미리보기도 같게)
@@ -119,7 +119,14 @@ def summarize(post: Post, strict_placeholders: bool = False) -> PostSummary:
         blockers=tuple(publish_blockers(post, strict_placeholders)),
         body_markdown=(content.body_markdown or "") if content else "",
         tags=content.tags if content else "",
-        needs_approval=post.status in EDITABLE_STATUSES and post.verification_stale(),
+        needs_approval=post.status in EDITABLE_STATUSES and (
+            post.verification_stale()
+            or (
+                strict_placeholders
+                and post.status == PostStatus.PENDING
+                and bool(post.naver_verification_blocker())
+            )
+        ),
         verification_note=post.verification_note,
         reference_urls=tuple(content.reference_urls()) if content else (),
         content_type=post.content_type,

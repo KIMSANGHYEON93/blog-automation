@@ -63,6 +63,7 @@ class Post:
     approved_body_hash: str = ""  # 관리자가 '검수 승인'을 누른 본문의 지문 (명시적 기록)
     verification_note: str = ""  # 검증 LLM 의견 + 틀렸다고 본 문장 — 화면 표시용, 저장하지 않음
     content_type: str = ""  # 시트 D열 콘텐츠유형 — 읽기만 한다(n8n 프롬프트 분기·사진 규칙)
+    verification_failure: str = ""  # 자동 검증의 명시적 실패 사유. 시트에서 읽기만 한다
 
     @property
     def allows_ai_photos(self) -> bool:
@@ -167,12 +168,14 @@ class Post:
         """새 글 발행을 막는 사유(비면 발행 가능). 자동·수동 발행과 대시보드 표시가 같이 쓴다.
 
         길이는 블로그에 보이는 글자만 센다(사진 표시·예전 '직접 해 보니' 표시 줄 제외, #28).
-        길이를 맞추는 일은 하지 않는다 — 막고 사유만 알린다.
+        strict_placeholders가 켜진 네이버 새 글은 자동 검증에 실패해도 막는다.
         """
         reasons: list[str] = []
         if self.status != PostStatus.PENDING:
             reasons.append(f"발행대기 상태가 아님 (현재: {self.status.value})")
         reasons += self._content_blockers(strict_placeholders)
+        if strict_placeholders and (failure := self.naver_verification_blocker()):
+            reasons.append(failure)
         visible = strip_experience_placeholder(strip_photo_markers(self._body()))
         if visible.strip() and len(visible) < MIN_CONTENT_LENGTH:
             reasons.append(f"본문 {len(visible)}자 < 최소 {MIN_CONTENT_LENGTH}자")
@@ -251,6 +254,12 @@ class Post:
     def approve_current_body(self) -> None:
         """관리자 수동 승인 — 지금 본문에만 유효하다. 점수는 바꾸지 않는다."""
         self.approved_body_hash = body_fingerprint(self._body())
+
+    def naver_verification_blocker(self) -> str:
+        """자동 검증 실패는 같은 본문에 대한 관리자 승인으로 해제한다."""
+        if self.verification_failure and self.approved_body_hash != body_fingerprint(self._body()):
+            return f"자동 검증 실패: {self.verification_failure}"
+        return ""
 
     def verification_stale(self) -> bool:
         if not self.verified_body_hash:

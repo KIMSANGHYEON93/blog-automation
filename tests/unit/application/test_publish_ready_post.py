@@ -572,3 +572,36 @@ class TestDailyQuotaFirst:
 
         assert result is None and not browser.started
         assert preparer.calls == [] and notifier.sent == []
+
+
+def test_자동_검증_실패_글을_건너뛰고_로그에_사유를_남긴다(caplog):
+    first = _post(2, "OAuth")
+    first.verification_failure = "키워드 반복 과다"
+    second = _post(3, "Kafka")
+
+    with caplog.at_level("INFO"):
+        result, _, _ = _run([first, second])
+
+    assert result is not None and result.row_index == 3
+    assert "자동 발행 제외: row=2 — 자동 검증 실패: 키워드 반복 과다" in caplog.text
+
+
+def test_검증에_실패해도_검수_승인한_본문은_발행_후보가_된다():
+    post = _post(2, "OAuth")
+    post.verification_failure = "키워드 반복 과다"
+    post.approve_current_body()
+
+    result, _, _ = _run([post])
+
+    assert result is not None and result.outcome is ManualPublishOutcome.PUBLISHED
+
+
+def test_검수_승인_후_본문을_바꾸면_검증_실패_글은_다시_막힌다():
+    post = _post(2, "OAuth")
+    post.verification_failure = "키워드 반복 과다"
+    post.approve_current_body()
+    post.content = PostContent(title="OAuth", body_markdown=BODY + "수정")
+
+    result, browser, _ = _run([post])
+
+    assert result is None and not browser.started

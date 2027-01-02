@@ -1,6 +1,8 @@
 """PublishSelectedPostUseCase — 관리자가 선택한 게시물 1건 수동 발행."""
 from __future__ import annotations
 
+import pytest
+
 from src.application.services.internal_link_enricher import InternalLinkEnricher
 from src.application.use_cases.publish_selected_post import (
     LOCK_BUSY_MESSAGE,
@@ -50,13 +52,14 @@ def _post(row: int = 2, keyword: str = "OpenTelemetry 구축", **kwargs) -> Post
     return Post(row_index=row, keyword=keyword, **defaults)
 
 
-def _use_case(repo, browser=None, lock=None, daily_limit=15):
+def _use_case(repo, browser=None, lock=None, daily_limit=15, strict_placeholders=False):
     return PublishSelectedPostUseCase(
         repo=repo,
         browser=browser or MockBrowserAdapter(publish_url="https://blog.tistory.com/10"),
         enricher=InternalLinkEnricher(InternalLinkService()),
         quota=QuotaManager(daily_limit=daily_limit),
         lock=lock or FakeLock(),
+        strict_placeholders=strict_placeholders,
     )
 
 
@@ -220,3 +223,19 @@ def test_네이버는_남은_자리표시를_막고_티스토리_기본값은_�
         lock=FakeLock(), strict_placeholders=True,
     )
     assert naver.execute(row_index=2).outcome == ManualPublishOutcome.REJECTED
+
+
+@pytest.mark.parametrize("naver", [True, False])
+def test_검증_실패_글의_수동_발행은_네이버에서만_막힌다(naver):
+    post = _post(verification_failure="키워드 반복 과다")
+    repo = InMemoryPostRepository([post])
+    browser = MockBrowserAdapter()
+
+    result = _use_case(repo, browser, strict_placeholders=naver).execute(row_index=2)
+
+    if naver:
+        assert result.outcome is ManualPublishOutcome.REJECTED
+        assert "자동 검증 실패: 키워드 반복 과다" in result.message
+        assert not browser.published_posts
+    else:
+        assert result.outcome is ManualPublishOutcome.PUBLISHED

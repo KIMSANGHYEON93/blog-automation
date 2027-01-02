@@ -56,6 +56,16 @@ const existing = [
   ...keywordsOf('Sheets Read (Naver Published)'),     // 네이버 탭
 ];
 
-return pickRequested($input.all()).map((item) => ({
+// 생성요청으로 거르기 전에 Sheets Read 입력 위치를 연결한다.
+// Sheets 4.5는 잘못된 row_number를 모두 거부하지 않으므로 쓰기 전에 중단한다.
+const allItems = $input.all().map(({ json }, index) => {
+  if (!Number.isSafeInteger(json.row_number) || json.row_number < 2) {
+    throw new Error('Sheets Read: 유효하지 않은 row_number (입력 ' + index + ')');
+  }
+  return { json, pairedItem: { item: index } };
+});
+
+return pickRequested(allItems).map((item) => ({
+  pairedItem: item.pairedItem,
   json: { ...item.json, duplicate_check: findDuplicate(item.json['키워드'] || '', existing) },
 }));

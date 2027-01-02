@@ -192,3 +192,34 @@ def test_네이버_검증_실패_사유는_LLM_의견과_별도로_읽는다(sco
     )
     # 티스토리는 같은 검증 셀이라도 기존 점수 규칙을 사용한다.
     assert bool(post.publish_blockers()) == (score == "invalid")
+
+
+def test_검수필요_초안은_보류로_표시하고_수정한_본문을_유지한_채_복원한다():
+    from src.application.use_cases.edit_post import EditPostUseCase
+    from src.application.use_cases.list_posts import summarize
+
+    class ReviewSheet(FakeSheet):
+        def get_all_values(self):
+            return [[], self.row(2)]
+
+    sheet = ReviewSheet()
+    values = _row(
+        status="검수필요", title="새 제목", content="새 본문", tags="새 태그",
+        meta_desc="새 설명", error_msg="검증 실패", verified='{"passed":false,"quality_score":0}',
+    )
+    sheet.cells = {(2, col): value for col, value in enumerate(values, 1)}
+    repo = _repo(sheet)
+    view = summarize(repo.find_all()[0])
+    assert view.status is PostStatus.HOLD
+    assert view.can_edit and view.can_restore and not view.can_publish
+    assert (view.title, view.body_markdown, view.tags) == ("새 제목", "새 본문", "새 태그")
+    assert (view.meta_description, view.error_message) == ("새 설명", "검증 실패")
+
+    editor = EditPostUseCase(repo)
+    editor.edit(2, title="수정 제목", body="수정 본문", tags="태그", category="IT")
+    assert repo.find_all()[0].status is PostStatus.HOLD
+    editor.restore(2)
+    restored = summarize(repo.find_all()[0])
+    assert restored.status is PostStatus.PENDING
+    assert (restored.title, restored.body_markdown) == ("수정 제목", "수정 본문")
+    assert restored.needs_approval and not restored.can_publish

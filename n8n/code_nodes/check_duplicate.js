@@ -29,7 +29,14 @@ function keywordOverlap(kwA, kwB) {
 
 const results = [];
 // 대시보드 '본문 생성'은 그 행의 비고에 '생성요청'을 단다 — 있으면 그 행만, 없으면(예약 실행) 전부
-const allItems = $input.all();
+// 생성요청으로 거르기 전에 Sheets Read 입력 위치를 연결한다.
+// Sheets 4.5는 잘못된 row_number를 모두 거부하지 않으므로 쓰기 전에 중단한다.
+const allItems = $input.all().map(({ json }, index) => {
+  if (!Number.isSafeInteger(json.row_number) || json.row_number < 2) {
+    throw new Error('Sheets Read: 유효하지 않은 row_number (입력 ' + index + ')');
+  }
+  return { json, pairedItem: { item: index } };
+});
 const requested = allItems.filter((i) => String(i.json['비고'] || '').trim() === '생성요청');
 for (const item of (requested.length > 0 ? requested : allItems)) {
   const keyword = item.json['키워드'] || '';
@@ -50,6 +57,7 @@ for (const item of (requested.length > 0 ? requested : allItems)) {
   }
 
   results.push({
+    pairedItem: item.pairedItem,
     json: {
       ...item.json,
       duplicate_check: {

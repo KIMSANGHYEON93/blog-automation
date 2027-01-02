@@ -59,6 +59,7 @@
       <strong>{{ gap.heading or "대표 사진(도입부)" }}</strong> <span class="sub">· {{ gap.error_code }}</span>
       <form method="post" action="{{ url_for('fill_photo_gap', row_index=post.row_index, number=loop.index) }}" enctype="multipart/form-data" class="restore">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="gap_id" value="{{ ps.check.gap_id(loop.index) }}">
         <input type="file" name="photo" accept="image/jpeg,image/png" required aria-label="{{ gap.heading or '대표 사진' }} 자리에 올릴 사진">
         <button type="submit">이 자리에 사진 올리기</button>
       </form>
@@ -138,7 +139,7 @@
   <form method="post" action="{{ url_for('approve_post', row_index=post.row_index) }}" class="restore">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button type="submit">검수 승인</button>
-    <span class="sub">자동 검증 뒤 본문이 바뀌었습니다. 직접 읽고 확인했으면 승인하세요(품질 점수는 그대로).</span>
+    <span class="sub">현재 본문을 직접 읽고 확인했으면 승인하세요. 품질 점수는 그대로입니다.</span>
   </form>
   {% endif %}
   {% if editing_enabled and post.can_restore %}

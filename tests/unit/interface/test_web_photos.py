@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import time
 
 import pytest
@@ -118,11 +119,38 @@ def test_사진을_올리면_표시가_풀린다(failing):
     assert "사진 1장 빠짐" not in failing.page("/")
 
 
-def _fill(world, number=1, data=b"jpeg"):
-    h = world.h
-    return h.client.post(f"/posts/2/photos/gap/{number}", data={
-        "csrf_token": h.csrf("/posts/2"), "photo": (io.BytesIO(data), "a.png"),
+def _fill(world, number=1, data=b"jpeg", page=None):
+    page = page or world.page()
+    return world.h.client.post(f"/posts/2/photos/gap/{number}", data={
+        "csrf_token": re.search(r'name="csrf_token" value="([^"]+)"', page)[1],
+        "gap_id": re.findall(r'name="gap_id" value="([^"]+)"', page)[number - 1],
+        "photo": (io.BytesIO(data), "a.png"),
     }, content_type="multipart/form-data", follow_redirects=True)
+
+
+def test_같은_화면의_대표_사진을_다시_올려도_둘째_자리는_비어_있다(monkeypatch):
+    from src.domain.value_objects.photo_check import PhotoSlot
+
+    world = PhotoWorld(failing={COVER: "402", "second": "402"})
+    slots = [PhotoSlot("", COVER), PhotoSlot("둘째", "second")]
+    monkeypatch.setattr(world.photos, "plan", lambda *args: slots)
+    world.prepare()
+    page = world.page()
+    assert "빈 자리가 1곳" in _fill(world, page=page).get_data(as_text=True)
+    text = _fill(world, data=b"second", page=page).get_data(as_text=True)
+    assert "새로 고쳐 주세요" in text and "자동 발행 대상" not in text
+    assert world.photos.uploaded == {COVER: b"jpeg"}
+    assert [g.prompt for g in world.checks.get(2).open_gaps] == ["second"]
+    assert "자동 발행 대상" in _fill(world, data=b"second").get_data(as_text=True)
+
+
+def test_자리_식별값이_없는_이전_화면은_거부(failing):
+    failing.prepare()
+    resp = failing.h.client.post("/posts/2/photos/gap/1", data={
+        "csrf_token": failing.h.csrf("/posts/2"), "photo": (io.BytesIO(b"jpeg"), "a.png"),
+    }, follow_redirects=True)
+    assert "새로 고쳐 주세요" in resp.get_data(as_text=True)
+    assert failing.photos.uploaded == {}
 
 
 def test_빈_자리마다_올리기_버튼이_보인다(failing):

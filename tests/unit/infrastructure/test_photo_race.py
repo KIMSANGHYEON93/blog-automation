@@ -31,7 +31,7 @@ def _world(root):
 def _decision(root, action):
     w = _world(root)
     if action == "upload":
-        assert w.use_case.fill_gap(2, 1, _jpeg()).ok
+        assert w.use_case.fill_gap(2, 1, _jpeg(), w.checks.get(2).gap_id(1)).ok
     else:
         assert w.use_case.resolve(2, RESOLVED_WITHOUT_PHOTO)
 

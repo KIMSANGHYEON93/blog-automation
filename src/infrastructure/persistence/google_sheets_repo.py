@@ -139,14 +139,20 @@ class GoogleSheetsPostRepository(PostRepository):
                 references=get("references"),
             )
 
-        # verified 컬럼(R열) JSON에서 quality_score 추출
+        # Haiku검증(W열)의 JSON에서 점수·판정 사유를 읽는다.
         quality_score = 0
         verification_note = ""
+        verification_failure = ""
         raw_verified = get("verified")
         if raw_verified:
             try:
                 verified_data = json.loads(raw_verified)
                 if isinstance(verified_data, dict):
+                    if verified_data.get("passed") is False:
+                        reason = verified_data.get("reason")
+                        verification_failure = (
+                            reason.strip() if isinstance(reason, str) else ""
+                        ) or "검증 미통과"
                     quality_score = int(verified_data.get("quality_score", 0))
                     verification_note = _verification_note(verified_data)
             except (json.JSONDecodeError, TypeError, ValueError):
@@ -177,6 +183,7 @@ class GoogleSheetsPostRepository(PostRepository):
             entry_id=get("entry_id"),
             quality_score=quality_score,
             verification_note=verification_note,
+            verification_failure=verification_failure,
             cwv_lcp=cwv_lcp,
             cwv_cls=cwv_cls,
             revision_count=_parse_int(get("revision_count")),

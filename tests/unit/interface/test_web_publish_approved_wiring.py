@@ -792,7 +792,7 @@ def test_예약_준비_중_사람이_결정하면_해당_행_발행을_멈춘다
         try:
             assert started.wait(5)
             if upload:
-                assert desk.fill_gap(2, 1, _jpeg()).ok
+                assert desk.fill_gap(2, 1, _jpeg(), store.get(2).gap_id(1)).ok
             else:
                 assert desk.resolve(2, RESOLVED_WITHOUT_PHOTO)
             decision = store.get(2)
@@ -816,7 +816,7 @@ def _during_lookup(checks, directory, post, upload):
     desk = PrepareAiPhotosUseCase(InMemoryPostRepository([post]), PhotoGate(photos, store),
                                   photos, store, _Notifier())
     if upload:
-        assert desk.fill_gap(2, 1, _jpeg()).ok
+        assert desk.fill_gap(2, 1, _jpeg(), store.get(2).gap_id(1)).ok
     else:
         assert desk.resolve(2, RESOLVED_WITHOUT_PHOTO)
 

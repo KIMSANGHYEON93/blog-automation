@@ -40,7 +40,7 @@ class Harness:
     def __init__(self, publish=None, allowed_hosts=None, now=NOON, revise=None, hub_tab=None,
                  preview=None, preview_raw=False, photo_store=None,
                  doc_capture=None, generate=None, auto_publish_time=None,
-                 photo_desk=None, photos=None, repo=None, pause=None):
+                 photo_desk=None, photos=None, repo=None, pause=None, strict_placeholders=False):
         self.published_rows: list[int] = []
         published = _post(4, "Kafka 입문", PostStatus.PUBLISHED)
         published.published_url = "https://blog.tistory.com/4"
@@ -65,7 +65,7 @@ class Harness:
                                        generate=generate, photos=photos)
         app = create_app(
             authenticator=AdminAuthenticator("admin", generate_password_hash(PASSWORD)),
-            list_posts=ListPostsUseCase(repo),
+            list_posts=ListPostsUseCase(repo, strict_placeholders=strict_placeholders),
             job_runner=self.runner,
             secret_key="test-secret-key-0123456789",
             throttle=LoginThrottle(max_attempts=3, window_seconds=600),
@@ -1458,3 +1458,21 @@ def test_진행_중_재개_버튼_숨김과_오래된_화면_재개_거부(tmp_p
     for old in ("", token):
         h.client.post(route, data={"csrf_token": h.csrf("/"), "pause_id": old})
         assert pause.reason() == "새 실패"
+
+
+def test_네이버_상세에_검증_실패_사유와_승인_버튼을_표시한다():
+    post = _post(2, "OAuth")
+    post.verification_failure = "키워드 반복 과다"
+    h = Harness(repo=InMemoryPostRepository([post]), strict_placeholders=True)
+    h.login()
+
+    detail = h.client.get("/posts/2").get_data(as_text=True)
+    assert "자동 검증 실패: 키워드 반복 과다" in detail
+    assert ">검수 승인</button>" in detail
+
+    response = h.client.post("/posts/2/approve", data={"csrf_token": h.csrf("/posts/2")})
+
+    assert response.status_code == 302
+    approved_detail = h.client.get("/posts/2").get_data(as_text=True)
+    assert "자동 검증 실패: 키워드 반복 과다" not in approved_detail
+    assert ">검수 승인</button>" not in approved_detail

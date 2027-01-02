@@ -71,6 +71,7 @@ python -m pytest tests/unit/interface -v    # 인증·CSRF·라우트·작업 �
 ```
 
 - 수동 발행은 `PublishSelectedPostUseCase`: 자동 발행과 같은 규칙(본문 3000자·품질 70점·일일 쿼터·중복 키워드·내부 링크)을 적용하되, 거부 시 게시물 상태를 바꾸지 않음. 발행 불가 사유는 `publish_blockers()`로 목록/상세 화면에도 표시
+- 티스토리와 네이버(#42)는 `Haiku검증`의 JSON 불리언 `passed: false`를 새 글 자동·수동 발행에서 차단하고, 사유를 로그와 글 상세에 표시한다. '검수 승인'은 AM열에 기록한 본문 지문이 현재와 일치할 때 검증 실패 차단만 해제한다. 검증 기록이 없거나 읽을 수 없거나 `passed`가 불리언이 아니면 기존 품질 점수 규칙을 따른다. 수정 발행에는 기존 재검증 규칙을 적용한다.
 - 티스토리 키워드 추천은 `AI브레인용어` 탭에서 뽑는다(`GenerateKeywordsFromTermsUseCase`, `top_n=15`) — 그대로 두면 용어 해설 주제로 쏠린다. 등록은 `RegisterKeywordUseCase`가 두 탭과 중복 검사하지만 동의어(예: 교섭/협상)는 못 잡는다
 - 자동 파이프라인과 같은 `.browser_data`를 쓰므로 `DirectoryPipelineLock`(`run_pipeline_b.sh`와 같은 `.pipeline_b.lock`)을 잡은 뒤에만 브라우저를 엶. 자동 실행 중이면 거부
 - 목록은 50행씩 최신순(아래 행 먼저) 서버 페이징(`?page=`, 상태·검색 유지, 집계 타일은 전체 기준). 시트 전체 읽기(0.8~1.2초)는 `web/cache.py` `RefreshingCache`가 30초 들고 있다가 이전 목록을 주며 뒤에서 새로 읽고(10분 넘으면 기다림), 대시보드 POST가 성공하면 바로 비운다. 상세·발행 판단은 캐시 없이 시트를 읽는다. 키워드 추천(검색광고 API·AI-Brain 용어)도 30분(빈 결과 1분) 캐시, 처음엔 0.8초만 기다리고 '불러오는 중' + meta refresh

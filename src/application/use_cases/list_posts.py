@@ -121,11 +121,7 @@ def summarize(post: Post, strict_placeholders: bool = False) -> PostSummary:
         tags=content.tags if content else "",
         needs_approval=post.status in EDITABLE_STATUSES and (
             post.verification_stale()
-            or (
-                strict_placeholders
-                and post.status == PostStatus.PENDING
-                and bool(post.naver_verification_blocker())
-            )
+            or (post.status == PostStatus.PENDING and bool(post.verification_failure_blocker()))
         ),
         verification_note=post.verification_note,
         reference_urls=tuple(content.reference_urls()) if content else (),

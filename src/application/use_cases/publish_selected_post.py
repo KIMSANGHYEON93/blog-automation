@@ -71,7 +71,7 @@ class ManualPublishResult:
 def publish_blockers(post: Post, strict_placeholders: bool = False) -> list[str]:
     """발행을 막는 사유 목록 (비어 있으면 발행 가능). 자동 발행과 같은 Post.publish_blockers.
 
-    strict_placeholders: 네이버만 — 남은 [[…]] 자리표시(#28)와 자동 검증 실패(#42)를 막는다.
+    strict_placeholders: 네이버만 — 남은 [[…]] 자리표시를 막는다(#28).
     """
     return post.publish_blockers(strict_placeholders)
 
@@ -132,7 +132,9 @@ class PublishSelectedPostUseCase:
         if self._photo_gate is not None:
             blockers += self._photo_gate.blockers(post)
         if blockers:
-            return ManualPublishResult.rejected(row_index, "발행 불가: " + ", ".join(blockers))
+            message = "발행 불가: " + ", ".join(blockers)
+            logger.info("선택 발행 건너뜀: row=%s — %s", row_index, message)
+            return ManualPublishResult.rejected(row_index, message)
 
         if not self._quota.can_publish(self._repo.count_published_today()):
             return ManualPublishResult.rejected(row_index, "오늘 발행 쿼터를 모두 사용함")
